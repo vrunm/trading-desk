@@ -1,7 +1,7 @@
 # Index Paper Desk
 
 A small paper trading desk for major world stock indices: a backtest with fees, and risk limits enforced
-in code. It uses Bloomberg Terminal colours, set in `.streamlit/config.toml`.
+in code. It uses light trading-platform colours, set in `.streamlit/config.toml`.
 
 - **Markets:** 21 indices, daily candles from Yahoo Finance.
 - **Strategy:** moving average crossover, compared with buy and hold.

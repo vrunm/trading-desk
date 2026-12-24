@@ -210,7 +210,7 @@ def main():
         b.metric("Buy and hold return", f"{curves['buy and hold'].iloc[-1] - 1:+.1%}")
         drawdown = (curves["strategy"] / curves["strategy"].cummax().clip(lower=1) - 1).min()
         c.metric("Strategy worst drop", f"{drawdown:.1%}")
-        st.line_chart(curves, color=["#FB8B1E", "#0068FF"])  # strategy, buy and hold
+        st.line_chart(curves, color=["#2962FF", "#FF9800"])  # strategy, buy and hold
         st.caption(f"{len(curves)} days, {trades} trades, 100% invested when in the market. "
                    "Past results do not predict future results, and trying many settings "
                    "until one looks good is overfitting.")
