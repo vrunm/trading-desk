@@ -88,7 +88,9 @@ def app():
     left, right = st.columns(2)
     left.metric(f"{name} {'level (points)' if is_index else 'last price'}",
                 f"{price:,.2f}" if is_index else f"${price:,.2f}")
-    right.metric("Signal (last completed day)", ("Hold index" if is_index else "Hold stock") if long_now else "Hold cash")
+    right.caption("Signal (last completed day)")
+    held = "Hold index" if is_index else "Hold stock"
+    right.subheader(f":green[{held}]" if long_now else ":red[Hold cash]")
     if is_index:
         st.caption("An index cannot be bought directly; real trades use a fund or future. "
                    "This paper account applies the index's percentage moves to USD and ignores exchange rates.")
@@ -100,11 +102,12 @@ def app():
     with backtest_tab:
         curves, count = desk.backtest(closed, fast, slow, fee_rate)
         a, b, c = st.columns(3)
-        a.metric("Strategy return", f"{curves['strategy'].iloc[-1] - 1:+.1%}")
+        gap = curves["strategy"].iloc[-1] - curves["buy and hold"].iloc[-1]
+        a.metric("Strategy return", f"{curves['strategy'].iloc[-1] - 1:+.1%}", f"{gap * 100:+.1f} pts vs buy and hold")
         b.metric("Buy and hold return", f"{curves['buy and hold'].iloc[-1] - 1:+.1%}")
         drawdown = (curves["strategy"] / curves["strategy"].cummax().clip(lower=1) - 1).min()
         c.metric("Strategy worst drop", f"{drawdown:.1%}")
-        st.line_chart(curves)
+        st.line_chart(curves, color=["#FB8B1E", "#0068FF"])  # strategy, buy and hold
         st.caption(f"{len(curves)} days, {count} trades, 100% invested when in the market. "
                    "Past results do not predict future results.")
 

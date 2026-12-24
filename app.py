@@ -56,18 +56,20 @@ long_now = bool(desk.signal(closed, fast, slow).iloc[-1])
 
 left, right = st.columns(2)
 left.metric(f"{pair} last price", f"${price:,.2f}")
-right.metric("Signal (last completed day)", "Hold coin" if long_now else "Hold cash")
+right.caption("Signal (last completed day)")
+right.subheader(":green[Hold coin]" if long_now else ":red[Hold cash]")
 
 backtest_tab, trade_tab = st.tabs(["Backtest", "Paper trade"])
 
 with backtest_tab:
     curves, trades = desk.backtest(closed, fast, slow, fee_rate)
     a, b, c = st.columns(3)
-    a.metric("Strategy return", f"{curves['strategy'].iloc[-1] - 1:+.1%}")
+    gap = curves["strategy"].iloc[-1] - curves["buy and hold"].iloc[-1]
+    a.metric("Strategy return", f"{curves['strategy'].iloc[-1] - 1:+.1%}", f"{gap * 100:+.1f} pts vs buy and hold")
     b.metric("Buy and hold return", f"{curves['buy and hold'].iloc[-1] - 1:+.1%}")
     drawdown = (curves["strategy"] / curves["strategy"].cummax().clip(lower=1) - 1).min()
     c.metric("Strategy worst drop", f"{drawdown:.1%}")
-    st.line_chart(curves)
+    st.line_chart(curves, color=["#FB8B1E", "#0068FF"])  # strategy, buy and hold
     st.caption(f"{len(curves)} days, {trades} trades, 100% invested when in the market. "
                "Past results do not predict future results, and trying many settings "
                "until one looks good is overfitting.")

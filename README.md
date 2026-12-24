@@ -7,6 +7,9 @@ Two small Streamlit paper trading desks, each with a backtest and risk limits en
 | `app.py` | Crypto paper trading desk | Kraken |
 | `stock_desk/app.py` | Stock and index paper trading desk | Yahoo Finance |
 
+Both desks use Bloomberg Terminal colours, set in `.streamlit/config.toml`: amber on black, green and red
+for up and down, and blue for buy and hold. Run the commands below from the repo root so the theme loads.
+
 ## Crypto desk
 
 - **Markets:** BTC, ETH and SOL against USD, daily candles from Kraken's public API.
