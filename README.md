@@ -14,7 +14,21 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+Trades last for the browser session. To keep them on your own computer between runs:
+
+```bash
+DESK_SAVE=1 streamlit run app.py
+```
+
 Run the tests with `python -m unittest`.
+
+## Put it online
+
+1. Fork this repo, or use your own copy.
+2. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub.
+3. Create an app from the repo, branch `main`, file `app.py`.
+
+Leave `DESK_SAVE` unset on a hosted copy, so each visitor gets a separate paper account.
 
 ## How it works
 
@@ -24,14 +38,14 @@ Run the tests with `python -m unittest`.
 | `desk.py` | Prices, strategy, backtest, risk gate, trade journal |
 | `test_desk.py` | Tests |
 
-Paper trades are saved to `paper_trades.csv` on your machine. Each market has its own
-$10,000 paper account. Delete the file to start over.
+Each market has its own $10,000 paper account. With `DESK_SAVE=1`, trades go to
+`paper_trades.csv` and the kill switch is a file named `STOP`. Delete the CSV to start over.
 
 ## Limits
 
 - The backtest fills at the daily close and ignores slippage, so real results would be worse.
 - Kraken returns about two years of daily candles, which is too little to prove a strategy works.
-- Built to run on your own computer for one person. A shared deployment would share one journal.
+- `DESK_SAVE=1` is for one person on their own computer: everyone using that server shares the journal.
 
 ## Disclaimer
 

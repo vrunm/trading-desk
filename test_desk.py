@@ -31,27 +31,35 @@ class RiskGate(unittest.TestCase):
         self.assertIsNone(gate(side="sell", value=100.0, units=1.0, cash=5_000.0))
 
 
-class Journal(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        desk.JOURNAL = Path(folder.name) / "trades.csv"
-        desk.STOP_FILE = Path(folder.name) / "STOP"
+def order(history, side, value, stopped=False):
+    reason, trade = desk.place_order(history, "BTC/USD", side, value, 100.0, 100.0,
+                                     0.25, 0.03, 0.01, stopped)
+    if trade:
+        history.append(trade)
+    return reason
 
-    def order(self, side, value):
-        return desk.place_order("BTC/USD", side, value, 100.0, 100.0, 0.25, 0.03, 0.01)
 
+class Orders(unittest.TestCase):
     def test_round_trip_costs_two_fees(self):
-        self.assertIsNone(self.order("buy", 1000.0))
-        self.assertIsNone(self.order("sell", 1000.0))
-        cash, units = desk.account(desk.load_trades("BTC/USD"))
+        history = []
+        self.assertIsNone(order(history, "buy", 1000.0))
+        self.assertIsNone(order(history, "sell", 1000.0))
+        cash, units = desk.account(history)
         self.assertAlmostEqual(cash, 9_980.0)
         self.assertAlmostEqual(units, 0.0)
 
     def test_refused_order_is_not_recorded(self):
-        desk.STOP_FILE.touch()
-        self.assertIsNotNone(self.order("buy", 1000.0))
-        self.assertEqual(desk.load_trades("BTC/USD"), [])
+        history = []
+        self.assertIn("Kill", order(history, "buy", 1000.0, stopped=True))
+        self.assertEqual(history, [])
+
+    def test_journal_round_trip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            desk.JOURNAL = Path(folder) / "trades.csv"
+            history = []
+            order(history, "buy", 1000.0)
+            desk.save_trade(history[0])
+            self.assertEqual(desk.account(desk.load_trades()), desk.account(history))
 
 
 class Backtest(unittest.TestCase):

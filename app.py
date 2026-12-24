@@ -1,3 +1,5 @@
+import os
+
 import pandas as pd
 import streamlit as st
 
@@ -8,7 +10,16 @@ st.title("Open Trading Desk")
 st.caption("Paper trading only: no real money, no API keys. Research and education, not financial advice.")
 
 
+# By default trades and the kill switch live in this browser session, so visitors to a
+# hosted copy never see each other. DESK_SAVE=1 keeps them on disk for local use.
+SAVE = os.environ.get("DESK_SAVE") == "1"
+if "trades" not in st.session_state:
+    st.session_state.trades = []
+
+
 def set_stop():
+    if not SAVE:
+        return
     if st.session_state.stop:
         desk.STOP_FILE.touch()
     else:
@@ -24,8 +35,9 @@ with st.sidebar:
     st.subheader("Risk limits")
     max_position = st.slider("Max position (% of equity)", 5, 100, 25) / 100
     max_daily_loss = st.slider("Max daily loss (%)", 1, 20, 3) / 100
-    st.session_state.stop = desk.STOP_FILE.exists()
-    st.toggle("Kill switch", key="stop", on_change=set_stop)
+    if SAVE:
+        st.session_state.stop = desk.STOP_FILE.exists()
+    stop = st.toggle("Kill switch", key="stop", on_change=set_stop)
 
 @st.cache_data(ttl=60)
 def prices(pair):
@@ -61,7 +73,9 @@ with backtest_tab:
                "until one looks good is overfitting.")
 
 with trade_tab:
-    cash, units = desk.account(desk.load_trades(pair))
+    everything = desk.load_trades() if SAVE else st.session_state.trades
+    history = [t for t in everything if t["pair"] == pair]
+    cash, units = desk.account(history)
     a, b, c = st.columns(3)
     a.metric("Equity", f"${cash + units * price:,.2f}")
     b.metric("Cash", f"${cash:,.2f}")
@@ -74,16 +88,22 @@ with trade_tab:
         if st.form_submit_button("Place paper order"):
             if side == "sell" and sell_all:
                 value = units * price
-            reason = desk.place_order(pair, side, value, price, float(data["open"].iloc[-1]),
-                                      max_position, max_daily_loss, fee_rate)
+            reason, trade = desk.place_order(
+                everything, pair, side, value, price, float(data["open"].iloc[-1]),
+                max_position, max_daily_loss, fee_rate, stop)
             if reason:
                 st.error(f"Refused: {reason}")
             else:
+                if SAVE:
+                    desk.save_trade(trade)
+                else:
+                    st.session_state.trades.append(trade)
                 st.session_state.filled = f"Paper {side} of ${value:,.2f} recorded."
                 st.rerun()
     if "filled" in st.session_state:
         st.success(st.session_state.pop("filled"))
 
-    history = desk.load_trades(pair)
+    if not SAVE:
+        st.caption("Trades last until you close or reload this page.")
     if history:
         st.dataframe(pd.DataFrame(history), hide_index=True)

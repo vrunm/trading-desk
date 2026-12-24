@@ -50,11 +50,20 @@ def backtest(close, fast, slow, fee_rate):
     return pd.DataFrame({"strategy": strategy, "buy and hold": hold}), int(trades.sum())
 
 
-def load_trades(pair):
+def load_trades():
     if not JOURNAL.exists():
         return []
     with JOURNAL.open(newline="") as f:
-        return [t for t in csv.DictReader(f) if t["pair"] == pair]
+        return list(csv.DictReader(f))
+
+
+def save_trade(trade):
+    is_new = not JOURNAL.exists()
+    with JOURNAL.open("a", newline="") as f:
+        writer = csv.DictWriter(f, FIELDS)
+        if is_new:
+            writer.writeheader()
+        writer.writerow(trade)
 
 
 def account(trades):
@@ -90,23 +99,21 @@ def check_order(side, value, price, cash, units, day_start_equity,
     return None
 
 
-def place_order(pair, side, value, price, day_open, max_position, max_daily_loss, fee_rate):
-    """Run the gate and, if it passes, record a paper fill. Returns the refusal reason or None."""
-    trades = load_trades(pair)
+def place_order(history, pair, side, value, price, day_open,
+                max_position, max_daily_loss, fee_rate, stopped):
+    """Run the gate. Returns (refusal reason, None) or (None, paper fill).
+
+    history is every earlier trade; the caller decides where to keep it.
+    """
+    trades = [t for t in history if t["pair"] == pair]
     cash, units = account(trades)
     today = datetime.now(timezone.utc).date().isoformat()
     old_cash, old_units = account([t for t in trades if t["time"][:10] < today])
     reason = check_order(side, value, price, cash, units, old_cash + old_units * day_open,
-                         max_position, max_daily_loss, fee_rate, STOP_FILE.exists())
+                         max_position, max_daily_loss, fee_rate, stopped)
     if reason:
-        return reason
+        return reason, None
     size = min(value / price, units) if side == "sell" else value / price
-    is_new = not JOURNAL.exists()
-    with JOURNAL.open("a", newline="") as f:
-        writer = csv.DictWriter(f, FIELDS)
-        if is_new:
-            writer.writeheader()
-        writer.writerow({"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                         "pair": pair, "side": side, "units": size, "price": price,
-                         "fee": size * price * fee_rate})
-    return None
+    return None, {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  "pair": pair, "side": side, "units": size, "price": price,
+                  "fee": size * price * fee_rate}
