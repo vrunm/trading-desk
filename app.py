@@ -7,6 +7,14 @@ st.set_page_config(page_title="Open Trading Desk", layout="wide")
 st.title("Open Trading Desk")
 st.caption("Paper trading only: no real money, no API keys. Research and education, not financial advice.")
 
+
+def set_stop():
+    if st.session_state.stop:
+        desk.STOP_FILE.touch()
+    else:
+        desk.STOP_FILE.unlink(missing_ok=True)
+
+
 with st.sidebar:
     pair = st.selectbox("Market", list(desk.PAIRS))
     st.subheader("Strategy")
@@ -16,12 +24,8 @@ with st.sidebar:
     st.subheader("Risk limits")
     max_position = st.slider("Max position (% of equity)", 5, 100, 25) / 100
     max_daily_loss = st.slider("Max daily loss (%)", 1, 20, 3) / 100
-    stop = st.toggle("Kill switch", value=desk.STOP_FILE.exists())
-    if stop:
-        desk.STOP_FILE.touch()
-    else:
-        desk.STOP_FILE.unlink(missing_ok=True)
-
+    st.session_state.stop = desk.STOP_FILE.exists()
+    st.toggle("Kill switch", key="stop", on_change=set_stop)
 
 @st.cache_data(ttl=60)
 def prices(pair):
