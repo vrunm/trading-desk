@@ -46,9 +46,9 @@ Leave `DESK_SAVE` unset on a hosted copy, so each visitor gets a separate paper 
 
 | File | What it does |
 | --- | --- |
-| `app.py` | The Streamlit screen |
-| `desk.py` | Prices, strategy, backtest, risk gate, trade journal |
-| `test_desk.py` | Tests |
+| `app.py` | The whole app: prices, strategy, backtest, risk gate, trade journal and screen |
+| `requirements.txt` | Python packages |
+| `test_app.py` | Tests |
 
 Each index has its own $10,000 paper account. With `DESK_SAVE=1`, trades go to
 `paper_trades.csv` and the kill switch is a file named `STOP`. Delete the CSV to start over.
