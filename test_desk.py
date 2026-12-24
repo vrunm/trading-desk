@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -32,7 +33,7 @@ class RiskGate(unittest.TestCase):
 
 
 def order(history, side, value, stopped=False):
-    reason, trade = desk.place_order(history, "BTC/USD", side, value, 100.0, 100.0,
+    reason, trade = desk.place_order(history, "^GSPC", side, value, 100.0, 100.0,
                                      0.25, 0.03, 0.01, stopped)
     if trade:
         history.append(trade)
@@ -70,6 +71,15 @@ class Backtest(unittest.TestCase):
         self.assertEqual(curves["strategy"].iloc[-1], 1.0)
         self.assertEqual(curves["buy and hold"].iloc[-1], 2.0)
         self.assertEqual(trades, 1)
+
+
+class Candles(unittest.TestCase):
+    def test_uses_the_exchange_date(self):
+        # 01:00 UTC on the 24th is already the 24th in Tokyo, so only that candle is unfinished.
+        index = pd.DatetimeIndex(["2026-12-23", "2026-12-24"]).tz_localize("Asia/Tokyo")
+        data = pd.DataFrame({"open": [1.0, 2.0], "close": [1.0, 2.0]}, index=index)
+        now = datetime(2026, 12, 24, 1, tzinfo=timezone.utc)
+        self.assertEqual(list(desk.completed_closes(data, now)), [1.0])
 
 
 if __name__ == "__main__":
