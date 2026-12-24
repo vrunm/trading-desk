@@ -1,0 +1,5 @@
+__pycache__/
+.venv/
+paper_trades.csv
+STOP
+.env

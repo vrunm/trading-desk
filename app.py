@@ -1,0 +1,85 @@
+import pandas as pd
+import streamlit as st
+
+import desk
+
+st.set_page_config(page_title="Open Trading Desk", layout="wide")
+st.title("Open Trading Desk")
+st.caption("Paper trading only: no real money, no API keys. Research and education, not financial advice.")
+
+with st.sidebar:
+    pair = st.selectbox("Market", list(desk.PAIRS))
+    st.subheader("Strategy")
+    fast = st.slider("Fast average (days)", 5, 50, 20)
+    slow = st.slider("Slow average (days)", 60, 200, 100)
+    fee_rate = st.number_input("Fee per trade (%)", 0.0, 2.0, 0.40, 0.05) / 100
+    st.subheader("Risk limits")
+    max_position = st.slider("Max position (% of equity)", 5, 100, 25) / 100
+    max_daily_loss = st.slider("Max daily loss (%)", 1, 20, 3) / 100
+    stop = st.toggle("Kill switch", value=desk.STOP_FILE.exists())
+    if stop:
+        desk.STOP_FILE.touch()
+    else:
+        desk.STOP_FILE.unlink(missing_ok=True)
+
+
+@st.cache_data(ttl=60)
+def prices(pair):
+    return desk.fetch_prices(pair)
+
+
+try:
+    data = prices(pair)
+except Exception as error:
+    st.error(f"Could not load prices from Kraken: {error}")
+    st.stop()
+
+price = float(data["close"].iloc[-1])
+closed = data["close"].iloc[:-1]  # drop today's unfinished candle
+long_now = bool(desk.signal(closed, fast, slow).iloc[-1])
+
+left, right = st.columns(2)
+left.metric(f"{pair} last price", f"${price:,.2f}")
+right.metric("Signal (last completed day)", "Hold coin" if long_now else "Hold cash")
+
+backtest_tab, trade_tab = st.tabs(["Backtest", "Paper trade"])
+
+with backtest_tab:
+    curves, trades = desk.backtest(closed, fast, slow, fee_rate)
+    a, b, c = st.columns(3)
+    a.metric("Strategy return", f"{curves['strategy'].iloc[-1] - 1:+.1%}")
+    b.metric("Buy and hold return", f"{curves['buy and hold'].iloc[-1] - 1:+.1%}")
+    drawdown = (curves["strategy"] / curves["strategy"].cummax().clip(lower=1) - 1).min()
+    c.metric("Strategy worst drop", f"{drawdown:.1%}")
+    st.line_chart(curves)
+    st.caption(f"{len(curves)} days, {trades} trades, 100% invested when in the market. "
+               "Past results do not predict future results, and trying many settings "
+               "until one looks good is overfitting.")
+
+with trade_tab:
+    cash, units = desk.account(desk.load_trades(pair))
+    a, b, c = st.columns(3)
+    a.metric("Equity", f"${cash + units * price:,.2f}")
+    b.metric("Cash", f"${cash:,.2f}")
+    c.metric("Holding", f"{units:.6f} {pair.split('/')[0]}")
+
+    with st.form("order"):
+        side = st.radio("Side", ["buy", "sell"], horizontal=True)
+        value = st.number_input("Order value (USD)", 0.0, value=500.0, step=100.0)
+        sell_all = st.checkbox("Sell everything I hold (sell only)")
+        if st.form_submit_button("Place paper order"):
+            if side == "sell" and sell_all:
+                value = units * price
+            reason = desk.place_order(pair, side, value, price, float(data["open"].iloc[-1]),
+                                      max_position, max_daily_loss, fee_rate)
+            if reason:
+                st.error(f"Refused: {reason}")
+            else:
+                st.session_state.filled = f"Paper {side} of ${value:,.2f} recorded."
+                st.rerun()
+    if "filled" in st.session_state:
+        st.success(st.session_state.pop("filled"))
+
+    history = desk.load_trades(pair)
+    if history:
+        st.dataframe(pd.DataFrame(history), hide_index=True)
