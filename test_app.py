@@ -82,5 +82,30 @@ class Candles(unittest.TestCase):
         self.assertEqual(list(app.completed_closes(data, now)), [1.0])
 
 
+class Charts(unittest.TestCase):
+    def test_profile_keeps_all_volume(self):
+        data = pd.DataFrame({"low": [10.0, 15.0, 20.0], "high": [20.0, 15.0, 30.0],
+                             "volume": [100.0, 50.0, 10.0]})
+        profile = app.volume_profile(data, bins=4)
+        self.assertEqual(list(profile["price"]), [12.5, 17.5, 22.5, 27.5])
+        self.assertEqual(list(profile["volume"]), [50.0, 100.0, 5.0, 5.0])
+
+    def test_averages_skip_the_unfinished_day(self):
+        today = pd.Timestamp.now(tz="UTC").normalize()
+        index = pd.date_range(end=today, periods=4)
+        data = pd.DataFrame({c: [1.0, 2.0, 3.0, 4.0] for c in ("open", "high", "low", "close")}, index=index)
+        candles, (fast, slow) = app.candle_series(data, 2, 3)
+        self.assertEqual(len(candles), 4)
+        self.assertEqual([p["value"] for p in fast], [1.5, 2.5])
+        self.assertEqual([p["value"] for p in slow], [2.0])
+
+    def test_surface_cells_share_a_start_date(self):
+        # A jump before the common start must not count for any setting.
+        close = pd.Series([1.0] * 100 + [50.0] * 150)
+        surface = app.settings_surface(close, 0.0)
+        self.assertEqual(surface.shape, (len(app.SLOW_GRID), len(app.FAST_GRID)))
+        self.assertTrue((surface == 0).all().all())
+
+
 if __name__ == "__main__":
     unittest.main()

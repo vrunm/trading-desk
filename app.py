@@ -1,11 +1,13 @@
 """Index Paper Desk: a single-file Streamlit app for paper trading world stock indices."""
 import csv
+import json
 import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
@@ -23,6 +25,10 @@ ROOT = Path(__file__).parent
 JOURNAL = ROOT / "paper_trades.csv"
 STOP_FILE = ROOT / "STOP"  # while this file exists, every order is refused
 FIELDS = ["time", "pair", "side", "units", "price", "fee"]
+UP, DOWN, BLUE, ORANGE = "#089981", "#F23645", "#2962FF", "#FF9800"
+FAST_GRID, SLOW_GRID = range(5, 51, 5), range(60, 201, 10)
+LWC_URL = "https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"
+LWC_HASH = "sha384-oqMcaI4Wk8y8LxBb5ZeIshGgv++WObZxJFlX2Q4YR6G15wDLNptTLuNelkiGmQzX"
 
 
 @st.cache_data(ttl=60, show_spinner="Loading prices...")
@@ -31,7 +37,10 @@ def fetch_prices(symbol):
     data = yf.Ticker(symbol).history(period="5y", auto_adjust=True, timeout=15)
     if data.empty:
         raise ValueError("no price history came back")
-    return data.rename(columns=str.lower)[["open", "close"]].dropna()
+    data = data.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]]
+    data = data.dropna(subset=["open", "high", "low", "close"]).fillna({"volume": 0})
+    # Yahoo sometimes repeats the latest day; the candle chart needs one row per date.
+    return data[~data.index.normalize().duplicated(keep="last")]
 
 
 def completed_closes(data, now=None):
@@ -70,6 +79,77 @@ def backtest(close, fast, slow, fee_rate):
     strategy = ((1 + position * returns) * (1 - trades * fee_rate)).cumprod()
     hold = (1 + returns).cumprod() * (1 - fee_rate)
     return pd.DataFrame({"strategy": strategy, "buy and hold": hold}), int(trades.sum())
+
+
+def candle_series(data, fast, slow):
+    """Candles and moving averages as lists for the chart. Averages use completed candles only."""
+    days = data.index.strftime("%Y-%m-%d")
+    candles = [{"time": day, "open": o, "high": h, "low": low, "close": c} for day, o, h, low, c
+               in zip(days, data["open"], data["high"], data["low"], data["close"])]
+    closed = completed_closes(data)
+    averages = [[{"time": day, "value": value} for day, value
+                 in zip(closed.index.strftime("%Y-%m-%d"), closed.rolling(window).mean())
+                 if not math.isnan(value)]
+                for window in (fast, slow)]
+    return candles, averages
+
+
+def chart_html(data, fast, slow):
+    """A TradingView Lightweight Charts page: candles with the two moving averages."""
+    candles, (fast_line, slow_line) = candle_series(data, fast, slow)
+    values = json.dumps({"candles": candles, "fast": fast_line, "slow": slow_line})
+    return f"""<!doctype html>
+<body style="margin:0;font-family:sans-serif">
+<div id="chart" style="height:480px"></div>
+<script src="{LWC_URL}" integrity="{LWC_HASH}" crossorigin="anonymous"></script>
+<script>
+const box = document.getElementById("chart");
+if (!window.LightweightCharts) {{
+  box.textContent = "The chart library could not be loaded.";
+}} else {{
+  const data = {values}, L = LightweightCharts;
+  const chart = L.createChart(box, {{autoSize: true}});
+  chart.addSeries(L.CandlestickSeries, {{upColor: "{UP}", downColor: "{DOWN}", borderVisible: false,
+    wickUpColor: "{UP}", wickDownColor: "{DOWN}"}}).setData(data.candles);
+  for (const [key, color] of [["fast", "{BLUE}"], ["slow", "{ORANGE}"]]) {{
+    chart.addSeries(L.LineSeries, {{color, lineWidth: 2, priceLineVisible: false,
+      lastValueVisible: false}}).setData(data[key]);
+  }}
+  const last = data.candles.length;
+  chart.timeScale().setVisibleLogicalRange({{from: last - 250, to: last}});
+}}
+</script>
+</body>"""
+
+
+def volume_profile(data, bins=24):
+    """Volume by price level. Each day's volume is spread evenly between its low and high."""
+    bottom, top = float(data["low"].min()), float(data["high"].max())
+    step = (top - bottom) / bins or 1.0
+    totals = [0.0] * bins
+    for low, high, volume in zip(data["low"], data["high"], data["volume"]):
+        first = min(int((low - bottom) / step), bins - 1)
+        last = min(int((high - bottom) / step), bins - 1)
+        if high <= low:
+            totals[first] += volume
+            continue
+        for i in range(first, last + 1):
+            overlap = min(high, bottom + (i + 1) * step) - max(low, bottom + i * step)
+            totals[i] += volume * max(overlap, 0) / (high - low)
+    return pd.DataFrame({"price": [bottom + (i + 0.5) * step for i in range(bins)], "volume": totals})
+
+
+@st.cache_data(show_spinner="Testing settings...")
+def settings_surface(close, fee_rate):
+    """Strategy return for each pair of averages (rows: slow, columns: fast).
+
+    Every cell starts on the same date, so the returns can be compared.
+    """
+    longest = max(SLOW_GRID)
+    return pd.DataFrame(
+        [[backtest(close.iloc[longest - slow:], fast, slow, fee_rate)[0]["strategy"].iloc[-1] - 1
+          for fast in FAST_GRID] for slow in SLOW_GRID],
+        index=list(SLOW_GRID), columns=list(FAST_GRID))
 
 
 def load_trades():
@@ -200,7 +280,30 @@ def main():
     st.caption("An index cannot be bought directly; real trades use a fund or future. "
                "This paper account applies the index's percentage moves to USD and ignores exchange rates.")
 
-    backtest_tab, trade_tab = st.tabs(["Backtest", "Paper trade"])
+    chart_tab, backtest_tab, surface_tab, trade_tab = st.tabs(
+        ["Chart", "Backtest", "Settings surface", "Paper trade"])
+
+    with chart_tab:
+        st.caption(f"Daily candles. Blue: {fast}-day average. Orange: {slow}-day average. "
+                   "Drag or scroll to see older days.")
+        st.iframe(chart_html(data, fast, slow), height=490)
+
+        st.subheader("Volume profile")
+        span = st.radio("Period", ["3 months", "6 months", "1 year", "5 years"], index=2, horizontal=True)
+        months = {"3 months": 3, "6 months": 6, "1 year": 12, "5 years": 60}[span]
+        recent = data[data.index > data.index[-1] - pd.DateOffset(months=months)]
+        if recent["volume"].sum() > 0:
+            profile = volume_profile(recent)
+            figure = go.Figure(go.Bar(x=profile["volume"], y=profile["price"], orientation="h",
+                                      marker_color=BLUE))
+            figure.add_hline(y=price, line_dash="dash", line_color=ORANGE, annotation_text="Latest")
+            figure.update_layout(xaxis_title="Volume", yaxis_title="Index level", height=450, bargap=0.1,
+                                 margin=dict(l=0, r=0, t=10, b=0))
+            st.plotly_chart(figure)
+            st.caption("Approximate: each day's volume is spread evenly between that day's low and high. "
+                       "Index volume is as reported by Yahoo Finance.")
+        else:
+            st.info("Yahoo Finance reports no volume for this period.")
 
     with backtest_tab:
         curves, trades = backtest(closed, fast, slow, fee_rate)
@@ -214,6 +317,20 @@ def main():
         st.caption(f"{len(curves)} days, {trades} trades, 100% invested when in the market. "
                    "Past results do not predict future results, and trying many settings "
                    "until one looks good is overfitting.")
+
+    with surface_tab:
+        if len(closed) <= max(SLOW_GRID) + 1:
+            st.info("Not enough price history for this view.")
+        else:
+            surface = settings_surface(closed, fee_rate)
+            figure = go.Figure(go.Surface(x=surface.columns, y=surface.index, z=surface.values * 100,
+                                          colorscale="RdYlGn", cmid=0, colorbar_title="Return %"))
+            figure.update_layout(height=550, margin=dict(l=0, r=0, t=0, b=0), scene=dict(
+                xaxis_title="Fast (days)", yaxis_title="Slow (days)", zaxis_title="Return %"))
+            st.plotly_chart(figure)
+            st.caption(f"Strategy return for each pair of averages, all from "
+                       f"{closed.index[max(SLOW_GRID)]:%d %b %Y}, so it can differ from the Backtest tab. "
+                       "Picking the highest point is overfitting: it may not repeat.")
 
     with trade_tab:
         everything = load_trades() if SAVE else st.session_state.trades
