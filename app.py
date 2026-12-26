@@ -11,12 +11,14 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from data.checks import price_problems, trade_problems
 from data.loader import (AS_OF, INDICES, INITIAL_MARGIN, MAINTENANCE_MARGIN, METADATA,
                          completed, completed_closes, day_open, fetch_prices)
 from execution.friction import IDEAL, institutional
 from execution.ledger import (FIELDS, drawdown_breached, place_option, place_order, settlements,
                               summary)
 from quant import stochastic
+from quant.measures import measures
 from quant.options_bs import atm_vol, price_greeks, skewed_vol
 from strategies import ou_pairs
 from strategies.ma_crossover import SLOW_GRID, backtest, settings_surface, signal
@@ -137,13 +139,32 @@ def backtest_view(data, closed, fast, slow, leverage, friction, meta):
     gap = curves["strategy"].iloc[-1] - curves["buy and hold"].iloc[-1]
     a.metric("Strategy return", f"{total:+.1%}", f"{gap * 100:+.1f} pts vs buy and hold")
     b.metric("Buy and hold return", f"{curves['buy and hold'].iloc[-1] - 1:+.1%}")
-    drawdown = (curves["strategy"] / curves["strategy"].cummax().clip(lower=1) - 1).min()
-    c.metric("Strategy worst drop", f"{drawdown:.1%}")
+    risk = {column: measures(curves[column], curves["buy and hold"], meta.rate) for column in curves}
+    c.metric("Strategy worst drop", f"{risk['strategy']['max drawdown']:.1%}")
     d.metric("Lost to friction", f"{(ideal['strategy'].iloc[-1] - 1 - total) * 100:.1f} pts")
     st.line_chart(curves, color=[BLUE, ORANGE])  # strategy, buy and hold
     st.caption(f"{len(curves)} days, {trades} trades, {leverage:g}x when in the market (rebalanced "
                "daily). Buy and hold is 1x. Past results do not predict future results, and trying "
                "many settings until one looks good is overfitting.")
+    st.subheader("Risk")
+    st.dataframe(pd.DataFrame({column: {key: show(key, value) for key, value in figures.items()}
+                               for column, figures in risk.items()}))
+    st.caption(f"VaR and expected shortfall are historical daily losses. Sharpe is over a "
+               f"{meta.rate:.2%} cash rate, but the backtest pays nothing on cash, so days out of the "
+               "market count against the strategy. Beta is against buy and hold.")
+
+
+def show(key, value):
+    """One risk figure as text."""
+    if math.isnan(value):
+        return "n/a"
+    return f"{value:.2f}" if key in ("Sharpe", "beta") else f"{value:.1%}"
+
+
+def problem_view(title, problems):
+    if problems:
+        with st.expander(f"{title}: {len(problems)} found"):
+            st.text("\n".join(problems[:50]))
 
 
 def surface_view(data, closed, leverage, friction, meta):
@@ -380,6 +401,7 @@ def main():
         st.error(f"Could not load prices from Yahoo Finance: {error}")
         st.stop()
 
+    problem_view("Price data checks", price_problems(data))
     price = float(data["close"].iloc[-1])
     closed = completed_closes(data)
     if len(closed) <= slow + 1:
@@ -402,6 +424,7 @@ def main():
                "This paper account applies the index's percentage moves to USD and ignores exchange rates.")
 
     everything = load_trades() if SAVE else st.session_state.trades
+    problem_view("Trade journal checks", trade_problems(everything))
 
     def record(trade):
         if SAVE:
