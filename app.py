@@ -1,84 +1,32 @@
-"""Index Paper Desk: a single-file Streamlit app for paper trading world stock indices."""
+"""Index Paper Desk: a Streamlit app for paper trading world stock indices."""
 import csv
 import json
 import math
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import yfinance as yf
 
-INDICES = {
-    "S&P 500": "^GSPC", "Dow Jones": "^DJI", "Nasdaq Composite": "^IXIC", "NYSE Composite": "^NYA",
-    "Russell 2000": "^RUT", "TSX Composite (Canada)": "^GSPTSE", "Bovespa (Brazil)": "^BVSP",
-    "FTSE 100 (UK)": "^FTSE", "DAX (Germany)": "^GDAXI", "CAC 40 (France)": "^FCHI",
-    "Euro Stoxx 50": "^STOXX50E", "SMI (Switzerland)": "^SSMI",
-    "BSE Sensex (India)": "^BSESN", "Nifty 50 (India)": "^NSEI", "STI (Singapore)": "^STI",
-    "Nikkei 225 (Japan)": "^N225", "Hang Seng (Hong Kong)": "^HSI", "Shanghai Composite": "000001.SS",
-    "KOSPI (South Korea)": "^KS11", "ASX 200 (Australia)": "^AXJO", "TAIEX (Taiwan)": "^TWII",
-}
-START_CASH = 10_000.0
+from data.loader import (AS_OF, INDICES, INITIAL_MARGIN, MAINTENANCE_MARGIN, METADATA,
+                         completed, completed_closes, day_open, fetch_prices)
+from execution.friction import IDEAL, institutional
+from execution.ledger import (FIELDS, drawdown_breached, place_option, place_order, settlements,
+                              summary)
+from quant import stochastic
+from quant.options_bs import atm_vol, price_greeks, skewed_vol
+from strategies import ou_pairs
+from strategies.ma_crossover import SLOW_GRID, backtest, settings_surface, signal
+
 ROOT = Path(__file__).parent
 JOURNAL = ROOT / "paper_trades.csv"
 STOP_FILE = ROOT / "STOP"  # while this file exists, every order is refused
-FIELDS = ["time", "pair", "side", "units", "price", "fee"]
 UP, DOWN, BLUE, ORANGE = "#089981", "#F23645", "#2962FF", "#FF9800"
-FAST_GRID, SLOW_GRID = range(5, 51, 5), range(60, 201, 10)
 LWC_URL = "https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"
 LWC_HASH = "sha384-oqMcaI4Wk8y8LxBb5ZeIshGgv++WObZxJFlX2Q4YR6G15wDLNptTLuNelkiGmQzX"
-
-
-@st.cache_data(ttl=60, show_spinner="Loading prices...")
-def fetch_prices(symbol):
-    """Five years of daily candles from Yahoo Finance (no key). Raises when nothing comes back."""
-    data = yf.Ticker(symbol).history(period="5y", auto_adjust=True, timeout=15)
-    if data.empty:
-        raise ValueError("no price history came back")
-    data = data.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]]
-    data = data.dropna(subset=["open", "high", "low", "close"]).fillna({"volume": 0})
-    # Yahoo sometimes repeats the latest day; the candle chart needs one row per date.
-    return data[~data.index.normalize().duplicated(keep="last")]
-
-
-def completed_closes(data, now=None):
-    """Closes without today's candle (exchange date), which may still be forming."""
-    exchange = data.index.tz or timezone.utc
-    today = (now or datetime.now(timezone.utc)).astimezone(exchange).date()
-    return data["close"][data.index.date < today]
-
-
-def day_open(data, now=None):
-    """The open used to value holdings at the start of the UTC day, for the daily loss limit.
-
-    With no candle dated today (weekend, holiday, before the open) the market has not moved today,
-    so the latest price is the baseline, not an earlier day's open.
-    """
-    today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
-    column = "open" if data.index[-1].date() == today else "close"
-    return float(data[column].iloc[-1])
-
-
-def signal(close, fast, slow):
-    """1 = hold the index, 0 = hold cash: fast average above slow average."""
-    return (close.rolling(fast).mean() > close.rolling(slow).mean()).astype(int)
-
-
-def backtest(close, fast, slow, fee_rate):
-    """Equity curves (start = 1.0) for the strategy and for buy and hold, fees included.
-
-    A signal seen at one close is held over the next day, so there is no look-ahead.
-    Pass completed candles only.
-    """
-    position = signal(close, fast, slow).shift(1).fillna(0)[slow:]
-    returns = close.pct_change()[slow:]
-    trades = position.diff().abs()
-    trades.iloc[0] = position.iloc[0]
-    strategy = ((1 + position * returns) * (1 - trades * fee_rate)).cumprod()
-    hold = (1 + returns).cumprod() * (1 - fee_rate)
-    return pd.DataFrame({"strategy": strategy, "buy and hold": hold}), int(trades.sum())
 
 
 def candle_series(data, fast, slow):
@@ -139,19 +87,6 @@ def volume_profile(data, bins=24):
     return pd.DataFrame({"price": [bottom + (i + 0.5) * step for i in range(bins)], "volume": totals})
 
 
-@st.cache_data(show_spinner="Testing settings...")
-def settings_surface(close, fee_rate):
-    """Strategy return for each pair of averages (rows: slow, columns: fast).
-
-    Every cell starts on the same date, so the returns can be compared.
-    """
-    longest = max(SLOW_GRID)
-    return pd.DataFrame(
-        [[backtest(close.iloc[longest - slow:], fast, slow, fee_rate)[0]["strategy"].iloc[-1] - 1
-          for fast in FAST_GRID] for slow in SLOW_GRID],
-        index=list(SLOW_GRID), columns=list(FAST_GRID))
-
-
 def load_trades():
     if not JOURNAL.exists():
         return []
@@ -160,68 +95,242 @@ def load_trades():
 
 
 def save_trade(trade):
-    is_new = not JOURNAL.exists()
+    """Append one row. A journal from an older version is first rewritten with the new columns."""
+    header = None
+    if JOURNAL.exists():
+        with JOURNAL.open(newline="") as f:
+            header = next(csv.reader(f), None)
+    if header and header != FIELDS:
+        old = load_trades()
+        fresh = JOURNAL.with_suffix(".tmp")
+        with fresh.open("w", newline="") as f:
+            writer = csv.DictWriter(f, FIELDS)
+            writer.writeheader()
+            writer.writerows(old)
+        fresh.replace(JOURNAL)
     with JOURNAL.open("a", newline="") as f:
         writer = csv.DictWriter(f, FIELDS)
-        if is_new:
+        if not header:
             writer.writeheader()
         writer.writerow(trade)
 
 
-def account(trades):
-    """Replay trades into (cash, units). Each index has its own paper account."""
-    cash, units = START_CASH, 0.0
-    for t in trades:
-        sign = 1 if t["side"] == "buy" else -1
-        units += sign * float(t["units"])
-        cash -= sign * float(t["units"]) * float(t["price"]) + float(t["fee"])
-    return cash, units
-
-
-def check_order(side, value, price, cash, units, day_start_equity,
-                max_position, max_daily_loss, fee_rate, stopped):
-    """The risk gate. Returns the reason an order is refused, or None if it is allowed."""
-    if stopped:
-        return "Kill switch is on."
-    if side not in ("buy", "sell"):
-        return "Unknown side."
-    if not (math.isfinite(value) and value > 0 and math.isfinite(price) and price > 0):
-        return "Order value and price must be positive numbers."
-    if side == "sell":
-        # Selling lowers risk, so the loss and position limits do not block it.
-        return "You cannot sell more than you hold." if value > units * price + 0.01 else None
-    equity = cash + units * price
-    if equity <= day_start_equity * (1 - max_daily_loss):
-        return "Daily loss limit reached. No more buys today (UTC)."
-    fee = value * fee_rate
-    if value + fee > cash:
-        return "Not enough cash."
-    if units * price + value > max_position * (equity - fee) + 0.01:
-        return f"Position would exceed {max_position:.0%} of equity."
-    return None
-
-
-def place_order(history, pair, side, value, price, day_open,
-                max_position, max_daily_loss, fee_rate, stopped):
-    """Run the gate. Returns (refusal reason, None) or (None, paper fill).
-
-    history is every earlier trade; the caller decides where to keep it.
-    """
-    trades = [t for t in history if t["pair"] == pair]
-    cash, units = account(trades)
-    today = datetime.now(timezone.utc).date().isoformat()
-    old_cash, old_units = account([t for t in trades if t["time"][:10] < today])
-    reason = check_order(side, value, price, cash, units, old_cash + old_units * day_open,
-                         max_position, max_daily_loss, fee_rate, stopped)
-    if reason:
-        return reason, None
-    size = min(value / price, units) if side == "sell" else value / price
-    return None, {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                  "pair": pair, "side": side, "units": size, "price": price,
-                  "fee": size * price * fee_rate}
+@st.cache_data(show_spinner="Simulating 1,000 paths...")
+def stress_test(history, jumps, fast, slow, size, cost, financing, max_daily_loss, max_drawdown):
+    fit = stochastic.calibrate(history)
+    paths = stochastic.simulate(fit, float(history.iloc[-1]), jumps)
+    result = stochastic.replay(history, paths, fast, slow, size, cost, financing,
+                               max_daily_loss, max_drawdown)
+    bands = np.percentile(paths, [5, 25, 50, 75, 95], axis=1)
+    return fit, bands, paths[:, :5], result
 
 
 # --- Streamlit screen ---
+
+def backtest_view(data, closed, fast, slow, leverage, friction, meta):
+    slip = friction.slip(data["high"], data["low"], data["close"], meta.spread_bps).loc[closed.index]
+    curves, trades = backtest(closed, fast, slow, friction.fee_rate, slip, leverage,
+                              friction.financing_rate(meta.rate))
+    ideal, _ = backtest(closed, fast, slow, 0.0, None, leverage)
+    total = curves["strategy"].iloc[-1] - 1
+    a, b, c, d = st.columns(4)
+    gap = curves["strategy"].iloc[-1] - curves["buy and hold"].iloc[-1]
+    a.metric("Strategy return", f"{total:+.1%}", f"{gap * 100:+.1f} pts vs buy and hold")
+    b.metric("Buy and hold return", f"{curves['buy and hold'].iloc[-1] - 1:+.1%}")
+    drawdown = (curves["strategy"] / curves["strategy"].cummax().clip(lower=1) - 1).min()
+    c.metric("Strategy worst drop", f"{drawdown:.1%}")
+    d.metric("Lost to friction", f"{(ideal['strategy'].iloc[-1] - 1 - total) * 100:.1f} pts")
+    st.line_chart(curves, color=[BLUE, ORANGE])  # strategy, buy and hold
+    st.caption(f"{len(curves)} days, {trades} trades, {leverage:g}x when in the market (rebalanced "
+               "daily). Buy and hold is 1x. Past results do not predict future results, and trying "
+               "many settings until one looks good is overfitting.")
+
+
+def surface_view(data, closed, leverage, friction, meta):
+    if len(closed) <= max(SLOW_GRID) + 1:
+        st.info("Not enough price history for this view.")
+        return
+    slip = friction.slip(data["high"], data["low"], data["close"], meta.spread_bps).loc[closed.index]
+    surface = settings_surface(closed, friction.fee_rate, slip, leverage,
+                               friction.financing_rate(meta.rate))
+    figure = go.Figure(go.Surface(x=surface.columns, y=surface.index, z=surface.values * 100,
+                                  colorscale="RdYlGn", cmid=0, colorbar_title="Return %"))
+    figure.update_layout(height=550, margin=dict(l=0, r=0, t=0, b=0), scene=dict(
+        xaxis_title="Fast (days)", yaxis_title="Slow (days)", zaxis_title="Return %"))
+    st.plotly_chart(figure)
+    st.caption(f"Strategy return for each pair of averages, all from "
+               f"{closed.index[max(SLOW_GRID)]:%d %b %Y}, so it can differ from the Backtest tab. "
+               "Picking the highest point is overfitting: it may not repeat.")
+
+
+def stress_view(data, closed, fast, slow, friction, meta, max_position, max_daily_loss,
+                max_drawdown):
+    if len(closed) <= stochastic.TRADING_DAYS:
+        st.info("Not enough price history for this view.")
+        return
+    model = st.radio("Price model", ["Jump-diffusion (Merton)", "Geometric Brownian motion"],
+                     horizontal=True)
+    year = data.loc[closed.index].tail(stochastic.TRADING_DAYS)
+    slip = float(friction.slip(year["high"], year["low"], year["close"], meta.spread_bps).median())
+    fit, bands, samples, result = stress_test(
+        closed, model.startswith("Jump"), fast, slow, max_position, friction.fee_rate + slip,
+        friction.financing_rate(meta.rate), max_daily_loss, max_drawdown)
+
+    a, b, c, d = st.columns(4)
+    a.metric("Kill-switch breach", f"{result['breach_share']:.1%}")
+    b.metric("Paths with a daily-loss hit", f"{result['loss_hit_share']:.1%}",
+             f"{result['loss_days']:.1f} days per path", delta_color="off", delta_arrow="off")
+    c.metric("95th percentile worst drop", f"{result['drawdown_95']:.1%}")
+    d.metric("Median 1-year result", f"{np.median(result['equity']) - 1:+.1%}")
+
+    days = list(range(1, bands.shape[1] + 1))
+    figure = go.Figure()
+    for low, high, shade, label in ((0, 4, 0.12, "5-95%"), (1, 3, 0.25, "25-75%")):
+        figure.add_scatter(x=days, y=bands[low], line_width=0, showlegend=False, hoverinfo="skip")
+        figure.add_scatter(x=days, y=bands[high], line_width=0, fill="tonexty", name=label,
+                           fillcolor=f"rgba(41,98,255,{shade})")
+    for i in range(samples.shape[1]):
+        figure.add_scatter(x=days, y=samples[:, i], line=dict(width=1), opacity=0.6,
+                           showlegend=False)
+    figure.add_scatter(x=days, y=bands[2], line=dict(color=ORANGE, width=3), name="Median")
+    figure.update_layout(height=450, xaxis_title="Trading days ahead", yaxis_title="Index level",
+                         margin=dict(l=0, r=0, t=10, b=0))
+    st.plotly_chart(figure)
+
+    jumps = (f", {fit['lambda']:.1f} jumps a year of mean {fit['jump_mean']:+.1%}"
+             if model.startswith("Jump") else "")
+    vol = fit["sigma"] if model.startswith("Jump") else fit["gbm_sigma"]
+    st.caption(f"Fitted on the last 252 days: drift {fit['mu']:+.1%}, volatility {vol:.1%}{jumps}. "
+               f"Position size is the max position setting ({max_position:.0%} of equity). Slippage "
+               "uses last year's median daily range. After a drawdown breach no new position is "
+               "opened. The drift comes from one year of prices and strongly affects the result.")
+
+
+def pairs_view(data, name, friction, meta):
+    others = [other for other in METADATA if other != name]
+    second = st.selectbox("Second index", others,
+                          index=others.index("Dow Jones") if "Dow Jones" in others else 0)
+    other = METADATA[second]
+    try:
+        prices, run = ou_pairs.run_pair(completed(data), completed(fetch_prices(other.symbol)))
+    except Exception as error:  # a failed fetch must not blank the other tabs
+        st.error(f"Could not test this pair: {error}")
+        return
+    wait = ou_pairs.delayed(meta.close_utc, other.close_utc)
+    spreads = (meta.spread_bps, other.spread_bps)
+    net = ou_pairs.returns(prices, run, friction, spreads, wait)
+    gross = ou_pairs.returns(prices, run, IDEAL, spreads, wait)
+    curves = pd.DataFrame({"net": (1 + net["net"]).cumprod(),
+                           "before costs": (1 + gross["net"]).cumprod()})
+    held = run["position"]
+    entries = int(((held != 0) & (held != held.shift(fill_value=0))).sum())
+    latest = run.iloc[-1]
+
+    a, b, c, d = st.columns(4)
+    a.metric("Net return", f"{curves['net'].iloc[-1] - 1:+.1%}")
+    b.metric("Costs paid", f"{net['cost'].sum():.1%}", f"{entries} entries", delta_color="off", delta_arrow="off")
+    half = latest["half_life"]
+    c.metric("Half-life now", f"{half:.1f} days" if math.isfinite(half) else "no reversion")
+    d.metric("Cointegration p now", f"{latest['p_value']:.3f}")
+    if not entries:
+        st.info("This pair never passed the filters, so it was never traded.")
+    if wait:
+        stale = [n for n, leg in ((name, "a"), (second, "b")) if ou_pairs.stale_open(prices[leg])]
+        st.caption("These exchanges close at different times, so fills wait for the next day's open."
+                   + (f" {' and '.join(stale)}: Yahoo's open repeats the previous close, so the next "
+                      "close is used." if stale else ""))
+
+    figure = go.Figure()
+    figure.add_scatter(x=run.index, y=run["z"], name="Z-score", line_color=BLUE)
+    figure.add_scatter(x=run.index, y=run["position"], name="Position", line_color=ORANGE,
+                       line_shape="hv")
+    for level, color in ((2, DOWN), (-2, UP), (3.5, "gray"), (-3.5, "gray")):
+        figure.add_hline(y=level, line_dash="dot", line_color=color)
+    figure.update_layout(height=350, margin=dict(l=0, r=0, t=10, b=0))
+    st.plotly_chart(figure)
+    st.line_chart(curves, color=[BLUE, ORANGE])  # net, before costs
+    st.caption(f"Out of sample from {run.index[0]:%d %b %Y}. Fitted on the previous 252 shared days, "
+               "refitted every 21. Entry at z of 2, exit at 0, stop at 3.5 or when cointegration "
+               "fails. Positions total 100% of equity across both legs; currencies are ignored. "
+               "Testing many pairs until one works is overfitting.")
+
+
+def account_view(state):
+    a, b, c, d = st.columns(4)
+    a.metric("Equity", f"${state['equity']:,.2f}")
+    b.metric("Cash", f"${state['cash']:,.2f}")
+    c.metric("Holding", f"{state['units']:.6f} units")
+    d.metric("Exposure (delta)", f"${state['exposure']:,.2f}",
+             f"margin ${state['exposure'] * INITIAL_MARGIN:,.0f}", delta_color="off", delta_arrow="off")
+
+
+def options_view(state, price, atm, meta, max_position, fee_rate, spread, submit):
+    days = st.selectbox("Expiry", [7, 14, 30, 60, 90], index=2, format_func=lambda d: f"{d} days")
+    today = datetime.now(timezone.utc).date()
+    expiry = (today + timedelta(days=days)).isoformat()
+    moneyness = [0.9 + 0.025 * i for i in range(9)]
+
+    def strike_for(level):
+        return float(round(price * level))
+
+    rows = []
+    for level in moneyness:
+        strike = strike_for(level)
+        vol = float(skewed_vol(atm, strike, price))
+        row = {"strike": strike, "vol %": vol * 100}
+        for kind in ("call", "put"):
+            greeks = price_greeks(price, strike, days / 365, meta.rate, meta.dividend, vol, kind)
+            row |= {f"{kind} {key}": value for key, value in greeks.items()}
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), hide_index=True,
+                 column_config={key: st.column_config.NumberColumn(format="%.4g") for key in rows[0]})
+    size_note = "copies a listed micro future" if meta.listed else "an assumption"
+    st.caption(f"Model prices in index points, not market quotes. At-the-money volatility is the "
+               f"30-day realised {atm:.1%}, with an assumed skew. Rate {meta.rate:.2%}, dividend "
+               f"yield {meta.dividend:.1%} (approximate or assumed, see README; {AS_OF}). One contract is "
+               f"${meta.multiplier:g} a point ({size_note}); fractions are allowed. Delta and gamma "
+               "are per point, theta per day, vega per 1 volatility point.")
+
+    with st.form("buy option"):
+        a, b, c = st.columns(3)
+        kind = a.radio("Type", ["call", "put"], horizontal=True)
+        level = b.selectbox("Strike", moneyness, index=4,
+                            format_func=lambda m: f"{strike_for(m):,.0f} ({m:.1%})")
+        contracts = c.number_input("Contracts", 0.0, value=0.01, step=0.01, format="%.4f")
+        if st.form_submit_button("Buy option"):
+            submit("buy", kind, strike_for(level), expiry, contracts)
+
+    room = max(max_position * state["equity"] - state["exposure"], 0)
+    at_money = price_greeks(price, strike_for(1.0), days / 365, meta.rate, meta.dividend, atm, "call")
+    per_contract = abs(at_money["delta"]) * price * meta.multiplier
+    premium = at_money["price"] * (1 + spread) * (1 + fee_rate) * meta.multiplier
+    largest = min(room / per_contract, max(state["cash"], 0) / premium)
+    st.caption(f"The risk gate allows about {largest:.4f} at-the-money calls at this expiry.")
+
+    st.subheader("Open options")
+    if not state["options"]:
+        st.caption("None.")
+        return
+    table = pd.DataFrame(state["options"])
+    for key in ("price", "delta", "gamma", "theta", "vega"):
+        table[f"position {key}"] = table["units"] * table[key]
+    st.dataframe(table[["kind", "strike", "expiry", "units", "price", "position price",
+                        "position delta", "position gamma", "position theta", "position vega"]]
+                 .rename(columns={"position price": "value $"}), hide_index=True)
+    a, b, c, d = st.columns(4)
+    a.metric("Delta ($ per point)", f"{table['position delta'].sum():,.3f}")
+    b.metric("Gamma", f"{table['position gamma'].sum():,.5f}")
+    c.metric("Theta ($ per day)", f"{table['position theta'].sum():,.2f}")
+    d.metric("Vega ($ per vol point)", f"{table['position vega'].sum():,.2f}")
+    with st.form("close option"):
+        labels = {(o["kind"], o["strike"], o["expiry"]): o["units"] for o in state["options"]}
+        key = st.selectbox("Position", list(labels),
+                           format_func=lambda k: f"{k[0]} {k[1]:,.0f}, expires {k[2]}")
+        if st.form_submit_button("Sell to close"):
+            submit("sell", *key, labels[key] / meta.multiplier)
+    st.caption("Buying and selling to close only: no option writing. An option settles for cash at "
+               "the close on its expiry date, once a later day's prices are in.")
+
 
 def main():
     st.set_page_config(page_title="Index Paper Desk", layout="wide")
@@ -244,18 +353,26 @@ def main():
 
     with st.sidebar:
         name = st.selectbox("Index", list(INDICES))
+        mode = st.radio("Friction", ["Institutional", "Zero-friction ideal"],
+                        help="Ideal charges no fee, slippage, financing, borrow or option spread.")
         st.subheader("Strategy")
         fast = st.slider("Fast average (days)", 5, 50, 20)
         slow = st.slider("Slow average (days)", 60, 200, 100)
-        fee_rate = st.number_input("Fee per trade (%)", 0.0, 2.0, 0.05, 0.05) / 100
+        fee_input = st.number_input("Fee per trade (%)", 0.0, 2.0, 0.05, 0.05) / 100
+        borrow = st.slider("Short borrow rate (% a year)", 0.5, 1.5, 1.0, 0.1) / 100
+        leverage = st.slider("Backtest leverage", 1.0, 5.0, 1.0, 0.5)
         st.subheader("Risk limits")
-        max_position = st.slider("Max position (% of equity)", 5, 100, 25) / 100
+        max_position = st.slider("Max position (% of equity)", 5, 500, 25,
+                                 help="Delta-equivalent. Above 100% the account borrows.") / 100
         max_daily_loss = st.slider("Max daily loss (%)", 1, 20, 3) / 100
+        max_drawdown = st.slider("Max drawdown (%)", 5, 50, 15) / 100
         if SAVE:
             st.session_state.stop = STOP_FILE.exists()
         stop = st.toggle("Kill switch", key="stop", on_change=set_stop)
 
-    symbol = INDICES[name]
+    meta = METADATA[name]
+    symbol = meta.symbol
+    friction = institutional(fee_input, borrow) if mode == "Institutional" else IDEAL
 
     try:
         data = fetch_prices(symbol)
@@ -269,6 +386,10 @@ def main():
         st.error("Not enough price history for these averages.")
         st.stop()
     long_now = bool(signal(closed, fast, slow).iloc[-1])
+    atm = atm_vol(closed)
+    last = data.loc[closed.index[-1]]  # today's range is still forming
+    slip = float(friction.slip(last["high"], last["low"], last["close"], meta.spread_bps))
+    financing = friction.financing_rate(meta.rate)
 
     left, right = st.columns(2)
     left.metric(f"{name} level (points)", f"{price:,.2f}")
@@ -280,8 +401,57 @@ def main():
     st.caption("An index cannot be bought directly; real trades use a fund or future. "
                "This paper account applies the index's percentage moves to USD and ignores exchange rates.")
 
-    chart_tab, backtest_tab, surface_tab, trade_tab = st.tabs(
-        ["Chart", "Backtest", "Settings surface", "Paper trade"])
+    everything = load_trades() if SAVE else st.session_state.trades
+
+    def record(trade):
+        if SAVE:
+            save_trade(trade)
+            trade = {key: str(value) for key, value in trade.items()}  # as read back from the file
+        everything.append(trade)
+
+    # Settle expired options, then replay every account for the drawdown lock.
+    locked = False
+    for pair in sorted({t["pair"] for t in everything}):
+        try:
+            other = data if pair == symbol else fetch_prices(pair)
+        except Exception as error:
+            st.warning(f"Cannot price the {pair} account ({error}), so new entries are locked.")
+            locked = True
+            continue
+        for row in settlements([t for t in everything if t["pair"] == pair], completed_closes(other)):
+            record(row)
+        trades = [t for t in everything if t["pair"] == pair]
+        if drawdown_breached(trades, completed_closes(other), float(other["close"].iloc[-1]),
+                             max_drawdown):
+            locked = True
+            st.error(f"Maximum drawdown was breached in the {pair} account. "
+                     "New entries are locked in every account.")
+
+    history = [t for t in everything if t["pair"] == symbol]
+    state = summary(history, meta, price, atm)
+    if state["exposure"] * MAINTENANCE_MARGIN > state["equity"]:
+        st.error("Margin call: equity is below maintenance margin. Reduce the position.")
+
+    def finish(reason, trade, message):
+        if reason:
+            st.error(f"Refused: {reason}")
+        else:
+            record(trade)
+            st.session_state.filled = message
+            st.rerun()
+
+    def submit_option(side, kind, strike, expiry, contracts):
+        reason, trade = place_option(
+            everything, symbol, side, kind, strike, expiry, contracts, price, day_open(data), atm,
+            max_position, max_daily_loss, friction.fee_rate, stop,
+            half_spread=friction.option_spread, financing=financing, locked=locked)
+        finish(reason, trade, f"Paper {side} of {contracts:.4f} {kind} at {strike:,.0f} recorded.")
+
+    chart_tab, backtest_tab, surface_tab, trade_tab, stress_tab, pairs_tab, options_tab = st.tabs(
+        ["Chart", "Backtest", "Settings surface", "Paper trade", "Stress test", "OU pairs",
+         "Options desk"])
+    if "filled" in st.session_state:
+        st.success(st.session_state.pop("filled"))
 
     with chart_tab:
         st.caption(f"Daily candles. Blue: {fast}-day average. Orange: {slow}-day average. "
@@ -306,67 +476,45 @@ def main():
             st.info("Yahoo Finance reports no volume for this period.")
 
     with backtest_tab:
-        curves, trades = backtest(closed, fast, slow, fee_rate)
-        a, b, c = st.columns(3)
-        gap = curves["strategy"].iloc[-1] - curves["buy and hold"].iloc[-1]
-        a.metric("Strategy return", f"{curves['strategy'].iloc[-1] - 1:+.1%}", f"{gap * 100:+.1f} pts vs buy and hold")
-        b.metric("Buy and hold return", f"{curves['buy and hold'].iloc[-1] - 1:+.1%}")
-        drawdown = (curves["strategy"] / curves["strategy"].cummax().clip(lower=1) - 1).min()
-        c.metric("Strategy worst drop", f"{drawdown:.1%}")
-        st.line_chart(curves, color=["#2962FF", "#FF9800"])  # strategy, buy and hold
-        st.caption(f"{len(curves)} days, {trades} trades, 100% invested when in the market. "
-                   "Past results do not predict future results, and trying many settings "
-                   "until one looks good is overfitting.")
+        backtest_view(data, closed, fast, slow, leverage, friction, meta)
 
     with surface_tab:
-        if len(closed) <= max(SLOW_GRID) + 1:
-            st.info("Not enough price history for this view.")
-        else:
-            surface = settings_surface(closed, fee_rate)
-            figure = go.Figure(go.Surface(x=surface.columns, y=surface.index, z=surface.values * 100,
-                                          colorscale="RdYlGn", cmid=0, colorbar_title="Return %"))
-            figure.update_layout(height=550, margin=dict(l=0, r=0, t=0, b=0), scene=dict(
-                xaxis_title="Fast (days)", yaxis_title="Slow (days)", zaxis_title="Return %"))
-            st.plotly_chart(figure)
-            st.caption(f"Strategy return for each pair of averages, all from "
-                       f"{closed.index[max(SLOW_GRID)]:%d %b %Y}, so it can differ from the Backtest tab. "
-                       "Picking the highest point is overfitting: it may not repeat.")
+        surface_view(data, closed, leverage, friction, meta)
 
     with trade_tab:
-        everything = load_trades() if SAVE else st.session_state.trades
-        history = [t for t in everything if t["pair"] == symbol]
-        cash, units = account(history)
-        a, b, c = st.columns(3)
-        a.metric("Equity", f"${cash + units * price:,.2f}")
-        b.metric("Cash", f"${cash:,.2f}")
-        c.metric("Holding", f"{units:.6f} units")
-
+        account_view(state)
         with st.form("order"):
             side = st.radio("Side", ["buy", "sell"], horizontal=True)
             value = st.number_input("Order value (USD)", 0.0, value=500.0, step=100.0)
             sell_all = st.checkbox("Sell everything I hold (sell only)")
             if st.form_submit_button("Place paper order"):
                 if side == "sell" and sell_all:
-                    value = units * price
+                    value = state["units"] * price
                 reason, trade = place_order(
-                    everything, symbol, side, value, price, day_open(data),
-                    max_position, max_daily_loss, fee_rate, stop)
-                if reason:
-                    st.error(f"Refused: {reason}")
-                else:
-                    if SAVE:
-                        save_trade(trade)
-                    else:
-                        st.session_state.trades.append(trade)
-                    st.session_state.filled = f"Paper {side} of ${value:,.2f} {name} recorded."
-                    st.rerun()
-        if "filled" in st.session_state:
-            st.success(st.session_state.pop("filled"))
-
+                    everything, symbol, side, value, price, day_open(data), max_position,
+                    max_daily_loss, friction.fee_rate, stop, slip=slip, financing=financing,
+                    atm=atm, locked=locked)
+                finish(reason, trade, f"Paper {side} of ${value:,.2f} {name} recorded.")
+        st.caption(f"Slippage on a fill now: {slip * 10_000:.1f} bps. Borrowed cash costs "
+                   f"{financing:.2%} a year. Margin: {INITIAL_MARGIN:.0%} to open, "
+                   f"{MAINTENANCE_MARGIN:.0%} to keep (assumed).")
         if not SAVE:
             st.caption("Trades last until you close or reload this page.")
+        history = [t for t in everything if t["pair"] == symbol]
         if history:
             st.dataframe(pd.DataFrame(history).rename(columns={"pair": "symbol"}), hide_index=True)
+
+    with stress_tab:
+        stress_view(data, closed, fast, slow, friction, meta, max_position, max_daily_loss,
+                    max_drawdown)
+
+    with pairs_tab:
+        pairs_view(data, name, friction, meta)
+
+    with options_tab:
+        account_view(state)
+        options_view(state, price, atm, meta, max_position, friction.fee_rate,
+                     friction.option_spread, submit_option)
 
 
 if __name__ == "__main__":

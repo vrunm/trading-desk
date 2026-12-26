@@ -6,13 +6,17 @@ from pathlib import Path
 import pandas as pd
 
 import app
+from data.loader import completed_closes
+from execution.ledger import account, place_order
+from risk.gate import check_order
+from strategies.ma_crossover import FAST_GRID, SLOW_GRID, backtest, settings_surface
 
 
 def gate(**changes):
     order = dict(side="buy", value=1000.0, price=100.0, cash=10_000.0, units=0.0,
                  day_start_equity=10_000.0, max_position=0.25, max_daily_loss=0.03,
                  fee_rate=0.004, stopped=False)
-    return app.check_order(**{**order, **changes})
+    return check_order(**{**order, **changes})
 
 
 class RiskGate(unittest.TestCase):
@@ -33,7 +37,7 @@ class RiskGate(unittest.TestCase):
 
 
 def order(history, side, value, stopped=False):
-    reason, trade = app.place_order(history, "^GSPC", side, value, 100.0, 100.0,
+    reason, trade = place_order(history, "^GSPC", side, value, 100.0, 100.0,
                                      0.25, 0.03, 0.01, stopped)
     if trade:
         history.append(trade)
@@ -45,7 +49,7 @@ class Orders(unittest.TestCase):
         history = []
         self.assertIsNone(order(history, "buy", 1000.0))
         self.assertIsNone(order(history, "sell", 1000.0))
-        cash, units = app.account(history)
+        cash, units = account(history)
         self.assertAlmostEqual(cash, 9_980.0)
         self.assertAlmostEqual(units, 0.0)
 
@@ -60,14 +64,14 @@ class Orders(unittest.TestCase):
             history = []
             order(history, "buy", 1000.0)
             app.save_trade(history[0])
-            self.assertEqual(app.account(app.load_trades()), app.account(history))
+            self.assertEqual(account(app.load_trades()), account(history))
 
 
 class Backtest(unittest.TestCase):
     def test_no_look_ahead(self):
         # The signal first turns on at the jump, so the strategy must not earn the jump.
         close = pd.Series([10.0, 10.0, 10.0, 20.0, 20.0])
-        curves, trades = app.backtest(close, 1, 3, 0.0)
+        curves, trades = backtest(close, 1, 3, 0.0)
         self.assertEqual(curves["strategy"].iloc[-1], 1.0)
         self.assertEqual(curves["buy and hold"].iloc[-1], 2.0)
         self.assertEqual(trades, 1)
@@ -79,7 +83,7 @@ class Candles(unittest.TestCase):
         index = pd.DatetimeIndex(["2026-12-23", "2026-12-24"]).tz_localize("Asia/Tokyo")
         data = pd.DataFrame({"open": [1.0, 2.0], "close": [1.0, 2.0]}, index=index)
         now = datetime(2026, 12, 24, 1, tzinfo=timezone.utc)
-        self.assertEqual(list(app.completed_closes(data, now)), [1.0])
+        self.assertEqual(list(completed_closes(data, now)), [1.0])
 
 
 class Charts(unittest.TestCase):
@@ -102,8 +106,8 @@ class Charts(unittest.TestCase):
     def test_surface_cells_share_a_start_date(self):
         # A jump before the common start must not count for any setting.
         close = pd.Series([1.0] * 100 + [50.0] * 150)
-        surface = app.settings_surface(close, 0.0)
-        self.assertEqual(surface.shape, (len(app.SLOW_GRID), len(app.FAST_GRID)))
+        surface = settings_surface(close, 0.0)
+        self.assertEqual(surface.shape, (len(SLOW_GRID), len(FAST_GRID)))
         self.assertTrue((surface == 0).all().all())
 
 
