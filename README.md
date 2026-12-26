@@ -13,7 +13,7 @@ account applies the index's percentage move to USD and ignores exchange rates.
 | Tab | What it shows |
 | --- | --- |
 | Chart | Daily candlesticks with two moving averages ([Lightweight Charts](https://github.com/tradingview/lightweight-charts)), and volume by price level |
-| Backtest | Moving average crossover against buy and hold, and the return lost to costs |
+| Backtest | Moving average crossover against buy and hold, the return lost to costs, and a risk table (volatility, Sharpe, drawdown, VaR, expected shortfall, beta) |
 | Settings surface | A 3D [Plotly](https://github.com/plotly/plotly.py) view of the backtest return for many pairs of averages |
 | Paper trade | A $10,000 account for each index, behind the risk gate |
 | Stress test | 1,000 one-year price paths (Merton jump-diffusion or geometric Brownian motion), with the strategy and risk limits run on each |
@@ -48,7 +48,9 @@ Daily prices come from Yahoo Finance. Trades last for the browser session. To ke
 DESK_SAVE=1 streamlit run app.py
 ```
 
-Run the tests with `python -m unittest`.
+Run the tests with `python -m unittest`. GitHub Actions runs them on every push and pull request.
+
+The app checks prices and the trade journal and lists what looks wrong. It does not change or drop any data.
 
 ## Put it online
 
@@ -64,6 +66,7 @@ Leave `DESK_SAVE` unset on a hosted copy, so each visitor gets a separate paper 
 | --- | --- |
 | `app.py` | The screen and the trade journal file |
 | `data/loader.py` | Index list, per-index assumptions and prices |
+| `data/checks.py` | Price and trade journal checks |
 | `execution/friction.py` | Every trading cost |
 | `execution/ledger.py` | Paper accounts, fills, option settlement and the drawdown replay |
 | `risk/gate.py` | The risk gate |
@@ -71,7 +74,8 @@ Leave `DESK_SAVE` unset on a hosted copy, so each visitor gets a separate paper 
 | `strategies/ou_pairs.py` | Pairs calibration, signals and returns |
 | `quant/stochastic.py` | Monte Carlo calibration, paths and replay |
 | `quant/options_bs.py` | Option prices and Greeks |
-| `test_app.py`, `test_quant.py` | Tests |
+| `quant/measures.py` | Risk and return figures |
+| `test_app.py`, `test_quant.py`, `test_checks.py` | Tests |
 
 Each index has its own $10,000 paper account. With `DESK_SAVE=1`, trades go to
 `paper_trades.csv` and the kill switch is a file named `STOP`. Delete the CSV to start over. A journal from
@@ -80,6 +84,24 @@ an older version is rewritten with the new columns at the next trade.
 A drawdown breach in any account locks new entries in all of them. The lock is recalculated from the trade
 history, so it lasts until the trades are cleared (reload the page, or delete the CSV) or the Max drawdown
 setting is raised above the breach.
+
+## Ideas borrowed from other projects
+
+No code from these projects is copied, and none of them is a dependency.
+
+| Project | Licence | What this repo takes from it |
+| --- | --- | --- |
+| [GS Quant](https://github.com/goldmansachs/gs-quant) | Apache-2.0 | The kind of risk figures in `quant/measures.py` |
+| [Tablasco](https://github.com/goldmansachs/tablasco) | Apache-2.0 | Comparing a result table with a hand-checked one, cell by cell (`test_checks.py`) |
+| Legend ([Studio](https://github.com/finos/legend-studio), [Pure](https://github.com/finos/legend-pure), [Engine](https://github.com/finos/legend-engine), [SDLC](https://github.com/finos/legend-sdlc)) | Apache-2.0 | Stated rules that records must meet (`data/checks.py`). The platform itself is not used |
+| [Reladomo](https://github.com/goldmansachs/reladomo) | Apache-2.0 | Not used. It keeps both when something was true and when it was recorded; the journal keeps one time |
+| [jDMN](https://github.com/goldmansachs/jdmn) | Apache-2.0 | Not used. `risk/gate.py` holds the few rules needed |
+| [Eclipse Collections](https://github.com/eclipse-collections/eclipse-collections) | EPL-1.0 and EDL-1.0 | Not used (Java collections) |
+| [Obevo](https://github.com/goldmansachs/obevo) | Apache-2.0 | Not used. There is no database |
+
+GS Quant's `gs_quant/timeseries` mixes local calculations with Goldman Sachs data access. For example,
+`econometrics.py` imports `GsDataApi`, and its `sharpe_ratio` is registered as needing a session, while
+`volatility`, `beta` and `max_drawdown` are not. This was read from the source, not run.
 
 ## Costs and assumptions
 
@@ -116,6 +138,7 @@ the option skew. Check them before relying on a number.
 - The volume profile is an estimate from daily candles, not from individual trades.
 - Choosing the best point on the settings surface is overfitting.
 - Five years of daily candles is too little to prove a strategy works.
+- The price checks use fixed limits (a move over 20%, a gap over 14 days), so a real crash is also listed.
 - `DESK_SAVE=1` is for one person on their own computer: everyone using that server shares the journal.
 
 ## Disclaimer
