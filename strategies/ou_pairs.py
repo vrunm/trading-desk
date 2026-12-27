@@ -110,6 +110,11 @@ def returns(prices, run, friction, spreads, wait):
     return pd.DataFrame({"net": total, "cost": traded}).loc[run.index]
 
 
+def rolling_correlation(prices, window=60):
+    """Correlation of the two indices' daily returns over the last window shared days."""
+    return prices["a"]["close"].pct_change().rolling(window).corr(prices["b"]["close"].pct_change())
+
+
 @st.cache_data(show_spinner="Walking forward...")
 def run_pair(a, b):
     """Align two candle tables and walk forward. Returns (aligned prices, decisions)."""

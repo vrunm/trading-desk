@@ -12,12 +12,12 @@ account applies the index's percentage move to USD and ignores exchange rates.
 
 | Tab | What it shows |
 | --- | --- |
-| Chart | Daily candlesticks with two moving averages ([Lightweight Charts](https://github.com/tradingview/lightweight-charts)), and volume by price level |
-| Backtest | Moving average crossover against buy and hold, the return lost to costs, and a risk table (volatility, Sharpe, drawdown, VaR, expected shortfall, beta) |
+| Chart | Daily candlesticks with two moving averages ([Lightweight Charts](https://github.com/tradingview/lightweight-charts)), RSI, MACD and volume by price level |
+| Backtest | Moving average crossover or Bollinger mean reversion against buy and hold, the return lost to costs, and a risk table (volatility, EWMA volatility, Sharpe, drawdown, VaR, expected shortfall, beta) |
 | Settings surface | A 3D [Plotly](https://github.com/plotly/plotly.py) view of the backtest return for many pairs of averages |
 | Paper trade | A $10,000 account for each index, behind the risk gate |
 | Stress test | 1,000 one-year price paths (Merton jump-diffusion or geometric Brownian motion), with the strategy and risk limits run on each |
-| OU pairs | Walk-forward pairs trading on two indices, with a cointegration test and half-life filter |
+| OU pairs | Walk-forward pairs trading on two indices, with a cointegration test, half-life filter and rolling correlation |
 | Options desk | European calls and puts priced by Black-Scholes-Merton with an assumed skew, Greeks and cash settlement. Buy and sell to close only |
 
 The sidebar sets:
@@ -70,11 +70,14 @@ Leave `DESK_SAVE` unset on a hosted copy, so each visitor gets a separate paper 
 | `execution/friction.py` | Every trading cost |
 | `execution/ledger.py` | Paper accounts, fills, option settlement and the drawdown replay |
 | `risk/gate.py` | The risk gate |
+| `strategies/engine.py` | The backtest shared by the single-index strategies |
 | `strategies/ma_crossover.py` | Moving average signal, backtest and settings surface |
+| `strategies/bollinger.py` | Bollinger band signal and backtest |
 | `strategies/ou_pairs.py` | Pairs calibration, signals and returns |
 | `quant/stochastic.py` | Monte Carlo calibration, paths and replay |
 | `quant/options_bs.py` | Option prices and Greeks |
 | `quant/measures.py` | Risk and return figures |
+| `quant/indicators.py` | RSI and MACD |
 | `test_app.py`, `test_quant.py`, `test_checks.py` | Tests |
 
 Each index has its own $10,000 paper account. With `DESK_SAVE=1`, trades go to
@@ -91,7 +94,7 @@ No code from these projects is copied, and none of them is a dependency.
 
 | Project | Licence | What this repo takes from it |
 | --- | --- | --- |
-| [GS Quant](https://github.com/goldmansachs/gs-quant) | Apache-2.0 | The kind of risk figures in `quant/measures.py` |
+| [GS Quant](https://github.com/goldmansachs/gs-quant) | Apache-2.0 | The kind of risk figures in `quant/measures.py`, and the choice of Bollinger bands, RSI, MACD, exponential volatility and correlation, written from their standard definitions |
 | [Tablasco](https://github.com/goldmansachs/tablasco) | Apache-2.0 | Comparing a result table with a hand-checked one, cell by cell (`test_checks.py`) |
 | Legend ([Studio](https://github.com/finos/legend-studio), [Pure](https://github.com/finos/legend-pure), [Engine](https://github.com/finos/legend-engine), [SDLC](https://github.com/finos/legend-sdlc)) | Apache-2.0 | Stated rules that records must meet (`data/checks.py`). The platform itself is not used |
 | [Reladomo](https://github.com/goldmansachs/reladomo) | Apache-2.0 | Not used. It keeps both when something was true and when it was recorded; the journal keeps one time |
@@ -136,6 +139,8 @@ the option skew. Check them before relying on a number.
 - The drawdown lock is checked at daily closes, not within the day.
 - The candlestick chart loads its library from unpkg.com, so it needs that site to be reachable.
 - The volume profile is an estimate from daily candles, not from individual trades.
+- The header signal, settings surface and stress test use the moving average crossover only.
+- Bollinger mean reversion has no stop, so it stays in through a long fall until the price reaches the middle band.
 - Choosing the best point on the settings surface is overfitting.
 - Five years of daily candles is too little to prove a strategy works.
 - The price checks use fixed limits (a move over 20%, a gap over 14 days), so a real crash is also listed.

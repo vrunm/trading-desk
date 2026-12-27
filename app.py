@@ -18,9 +18,10 @@ from execution.friction import IDEAL, institutional
 from execution.ledger import (FIELDS, drawdown_breached, place_option, place_order, settlements,
                               summary)
 from quant import stochastic
+from quant.indicators import macd, rsi
 from quant.measures import measures
 from quant.options_bs import atm_vol, price_greeks, skewed_vol
-from strategies import ou_pairs
+from strategies import bollinger, ou_pairs
 from strategies.ma_crossover import SLOW_GRID, backtest, settings_surface, signal
 
 ROOT = Path(__file__).parent
@@ -70,6 +71,23 @@ if (!window.LightweightCharts) {{
 }}
 </script>
 </body>"""
+
+
+def indicator_figures(closed, days=250):
+    """RSI and MACD charts for the last days completed candles."""
+    line, smoothed = macd(closed)
+    strength = go.Figure(go.Scatter(x=closed.index[-days:], y=rsi(closed).iloc[-days:],
+                                    name="RSI", line_color=BLUE))
+    for level in (30, 70):
+        strength.add_hline(y=level, line_dash="dot", line_color="gray")
+    strength.update_yaxes(range=[0, 100])
+    trend = go.Figure([go.Scatter(x=closed.index[-days:], y=values.iloc[-days:], name=label,
+                                  line_color=color)
+                       for values, label, color in ((line, "MACD", BLUE),
+                                                    (smoothed, "Signal", ORANGE))])
+    for figure in (strength, trend):
+        figure.update_layout(height=220, margin=dict(l=0, r=0, t=10, b=0))
+    return strength, trend
 
 
 def volume_profile(data, bins=24):
@@ -131,9 +149,24 @@ def stress_test(history, jumps, fast, slow, size, cost, financing, max_daily_los
 
 def backtest_view(data, closed, fast, slow, leverage, friction, meta):
     slip = friction.slip(data["high"], data["low"], data["close"], meta.spread_bps).loc[closed.index]
-    curves, trades = backtest(closed, fast, slow, friction.fee_rate, slip, leverage,
-                              friction.financing_rate(meta.rate))
-    ideal, _ = backtest(closed, fast, slow, 0.0, None, leverage)
+    chosen = st.radio("Backtest strategy", ["Moving average crossover", "Bollinger mean reversion"],
+                      horizontal=True)
+    if chosen.startswith("Bollinger"):
+        a, b = st.columns(2)
+        window = a.slider("Band window (days)", 10, 50, 20)
+        width = b.slider("Band width (standard deviations)", 1.0, 3.0, 2.0, 0.25)
+
+        def test(*costs):
+            return bollinger.backtest(closed, window, width, slow, *costs)
+
+        st.caption("Buys on a close below the lower band and sells on a close at or above the middle "
+                   "band. It starts on the same day as the crossover, so the two can be compared.")
+    else:
+        def test(*costs):
+            return backtest(closed, fast, slow, *costs)
+
+    curves, trades = test(friction.fee_rate, slip, leverage, friction.financing_rate(meta.rate))
+    ideal, _ = test(0.0, None, leverage)
     total = curves["strategy"].iloc[-1] - 1
     a, b, c, d = st.columns(4)
     gap = curves["strategy"].iloc[-1] - curves["buy and hold"].iloc[-1]
@@ -151,7 +184,8 @@ def backtest_view(data, closed, fast, slow, leverage, friction, meta):
                                for column, figures in risk.items()}))
     st.caption(f"VaR and expected shortfall are historical daily losses. Sharpe is over a "
                f"{meta.rate:.2%} cash rate, but the backtest pays nothing on cash, so days out of the "
-               "market count against the strategy. Beta is against buy and hold.")
+               "market count against the strategy. Beta is against buy and hold. EWMA volatility "
+               "gives recent days more weight.")
 
 
 def show(key, value):
@@ -179,7 +213,7 @@ def surface_view(data, closed, leverage, friction, meta):
     figure.update_layout(height=550, margin=dict(l=0, r=0, t=0, b=0), scene=dict(
         xaxis_title="Fast (days)", yaxis_title="Slow (days)", zaxis_title="Return %"))
     st.plotly_chart(figure)
-    st.caption(f"Strategy return for each pair of averages, all from "
+    st.caption(f"Crossover strategy return for each pair of averages, all from "
                f"{closed.index[max(SLOW_GRID)]:%d %b %Y}, so it can differ from the Backtest tab. "
                "Picking the highest point is overfitting: it may not repeat.")
 
@@ -221,7 +255,7 @@ def stress_view(data, closed, fast, slow, friction, meta, max_position, max_dail
     jumps = (f", {fit['lambda']:.1f} jumps a year of mean {fit['jump_mean']:+.1%}"
              if model.startswith("Jump") else "")
     vol = fit["sigma"] if model.startswith("Jump") else fit["gbm_sigma"]
-    st.caption(f"Fitted on the last 252 days: drift {fit['mu']:+.1%}, volatility {vol:.1%}{jumps}. "
+    st.caption(f"Tests the moving average crossover. Fitted on the last 252 days: drift {fit['mu']:+.1%}, volatility {vol:.1%}{jumps}. "
                f"Position size is the max position setting ({max_position:.0%} of equity). Slippage "
                "uses last year's median daily range. After a drawdown breach no new position is "
                "opened. The drift comes from one year of prices and strongly affects the result.")
@@ -270,6 +304,11 @@ def pairs_view(data, name, friction, meta):
     figure.update_layout(height=350, margin=dict(l=0, r=0, t=10, b=0))
     st.plotly_chart(figure)
     st.line_chart(curves, color=[BLUE, ORANGE])  # net, before costs
+    st.subheader("Rolling correlation (60 days)")
+    st.line_chart(ou_pairs.rolling_correlation(prices).loc[run.index].rename("correlation"), color=BLUE)
+    st.caption("Correlation of daily returns on shared days."
+               + (" These exchanges close at different times, which usually lowers same-day "
+                  "correlation." if wait else ""))
     st.caption(f"Out of sample from {run.index[0]:%d %b %Y}. Fitted on the previous 252 shared days, "
                "refitted every 21. Entry at z of 2, exit at 0, stop at 3.5 or when cointegration "
                "fails. Positions total 100% of equity across both legs; currencies are ignored. "
@@ -415,7 +454,7 @@ def main():
 
     left, right = st.columns(2)
     left.metric(f"{name} level (points)", f"{price:,.2f}")
-    right.caption("Signal (last completed day)")
+    right.caption("Moving average signal (last completed day)")
     right.subheader(":green[Hold index]" if long_now else ":red[Hold cash]")
 
     st.caption(f"Price date: {data.index[-1]:%d %b %Y}. Yahoo Finance, may be delayed. Paper orders fill at "
@@ -480,6 +519,13 @@ def main():
         st.caption(f"Daily candles. Blue: {fast}-day average. Orange: {slow}-day average. "
                    "Drag or scroll to see older days.")
         st.iframe(chart_html(data, fast, slow), height=490)
+
+        strength, trend = indicator_figures(closed)
+        st.subheader("RSI (14 days)")
+        st.plotly_chart(strength)
+        st.subheader("MACD (12, 26, 9)")
+        st.plotly_chart(trend)
+        st.caption("Completed days only, the last 250. These charts scroll separately from the candles.")
 
         st.subheader("Volume profile")
         span = st.radio("Period", ["3 months", "6 months", "1 year", "5 years"], index=2, horizontal=True)

@@ -8,7 +8,9 @@ import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from data.checks import price_problems, trade_problems
+from quant.indicators import macd, rsi
 from quant.measures import measures
+from strategies import bollinger, ou_pairs
 from strategies.ma_crossover import backtest
 
 
@@ -51,6 +53,57 @@ class LookAhead(unittest.TestCase):
         self.assertFalse(before.loc[200:].equals(after.loc[200:]))
 
 
+class Bollinger(unittest.TestCase):
+    CLOSE = pd.Series([10.0, 10.0, 10.0, 7.0, 8.0, 12.0, 6.0])
+
+    def test_enters_below_the_band_and_stays_until_the_middle(self):
+        self.assertEqual(list(bollinger.signal(self.CLOSE, 3, 1.0)), [0, 0, 0, 1, 1, 0, 1])
+
+    def test_backtest_matches_a_hand_worked_table(self):
+        curves, trades = bollinger.backtest(self.CLOSE, 3, 1.0, 3, 0.01)
+        # Buy at the close of 7, paying 1%, hold through 8, sell at the close of 12, paying 1%.
+        expected = pd.DataFrame({"strategy": [1.0, 8 / 7 * 0.99, 8 / 7 * 0.99 * 1.5,
+                                              8 / 7 * 0.99 * 1.5 * 0.99],
+                                 "buy and hold": [0.693, 0.792, 1.188, 0.594]}, index=[3, 4, 5, 6])
+        self.assertEqual(table_differences(expected, curves), [])
+        self.assertEqual(trades, 2)
+
+    def test_no_look_ahead(self):
+        close = pd.Series(100 * np.exp(np.random.default_rng(0).normal(0, 0.02, 300).cumsum()))
+        changed = close.copy()
+        changed.iloc[200:] *= np.linspace(0.5, 1.5, 100)
+        before, _ = bollinger.backtest(close, 20, 2.0, 60, 0.001)
+        after, _ = bollinger.backtest(changed, 20, 2.0, 60, 0.001)
+        pd.testing.assert_frame_equal(before.loc[:199], after.loc[:199])
+        self.assertTrue(bollinger.signal(close, 20, 2.0).iloc[60:199].any())
+        self.assertFalse(before.loc[200:].equals(after.loc[200:]))
+
+
+class Indicators(unittest.TestCase):
+    def test_rsi_by_hand(self):
+        values = rsi(pd.Series([10.0, 12.0, 11.0, 14.0]), 2)
+        self.assertTrue(values.iloc[:2].isna().all())
+        self.assertAlmostEqual(values.iloc[2], 200 / 3)   # average gain 1, loss 0.5
+        self.assertAlmostEqual(values.iloc[3], 800 / 9)   # average gain 2, loss 0.25
+
+    def test_rsi_edges(self):
+        self.assertEqual(rsi(pd.Series([1.0, 2.0, 3.0]), 2).iloc[-1], 100.0)
+        self.assertTrue(rsi(pd.Series([1.0, 1.0, 1.0]), 2).isna().all())
+        self.assertTrue(rsi(pd.Series([1.0, 2.0]), 14).isna().all())
+
+    def test_macd_by_hand(self):
+        line, smoothed = macd(pd.Series([10.0, 12.0, 14.0]), 1, 3, 3)
+        self.assertEqual(list(line), [0.0, 1.0, 1.5])
+        self.assertEqual(list(smoothed), [0.0, 0.5, 1.0])
+
+    def test_rolling_correlation_by_hand(self):
+        closes = {"a": [100.0, 110.0, 99.0, 108.9], "b": [100.0, 120.0, 96.0, 105.6]}
+        prices = pd.concat({leg: pd.DataFrame({"close": c}) for leg, c in closes.items()}, axis=1)
+        values = ou_pairs.rolling_correlation(prices, 3)
+        self.assertTrue(values.iloc[:3].isna().all())
+        self.assertAlmostEqual(values.iloc[3], 0.970725, 6)
+
+
 class Measures(unittest.TestCase):
     CURVE = [1.1, 0.99, 1.089]           # +10%, -10%, +10%
     HALF = [1.05, 0.9975, 1.047375]      # +5%, -5%, +5%
@@ -64,6 +117,11 @@ class Measures(unittest.TestCase):
         self.assertAlmostEqual(figures["1-day VaR 95%"], 0.08)
         self.assertAlmostEqual(figures["expected shortfall 95%"], 0.1)
         self.assertAlmostEqual(figures["beta"], 2.0)
+
+    def test_ewma_volatility_weighs_the_later_day_more(self):
+        # +10% then nothing: sqrt(252 x 0.94 x 0.01 / 1.94)
+        figures = measures([1.1, 1.1], [1.0, 1.0], 0.0)
+        self.assertAlmostEqual(figures["EWMA volatility"], 1.105003, 5)
 
     def test_never_in_the_market(self):
         figures = measures([1.0, 1.0, 1.0], self.CURVE, 0.04)
@@ -147,6 +205,16 @@ class Screen(unittest.TestCase):
         self.assertEqual([e.label for e in screen.expander], [])
         tables = [t.value for t in screen.dataframe if "buy and hold" in t.value.columns]
         self.assertIn("1-day VaR 95%", tables[0].index)
+
+    def test_bollinger_backtest_renders(self):
+        prices = fake_prices()
+        with mock.patch("data.loader.fetch_prices", prices), mock.patch.dict("os.environ", clear=True):
+            screen = AppTest.from_file("app.py", default_timeout=120).run()
+            next(r for r in screen.radio if r.label == "Backtest strategy").set_value(
+                "Bollinger mean reversion").run()
+        self.assertEqual([e.value for e in screen.exception], [])
+        self.assertIn("Band window (days)", [s.label for s in screen.slider])
+        self.assertIn("Risk", [s.value for s in screen.subheader])
 
     def test_bad_prices_are_reported_but_do_not_stop_the_app(self):
         screen = self.render(fake_prices(last_close=10_000.0))
