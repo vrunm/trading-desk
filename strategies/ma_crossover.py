@@ -2,7 +2,7 @@
 import pandas as pd
 import streamlit as st
 
-from execution.friction import TRADING_DAYS
+from strategies import engine
 
 FAST_GRID, SLOW_GRID = range(5, 51, 5), range(60, 201, 10)
 
@@ -16,22 +16,8 @@ def signal(close, fast, slow):
 
 
 def backtest(close, fast, slow, fee_rate, slip=None, leverage=1.0, financing=0.0):
-    """Equity curves (start = 1.0) for the strategy and for buy and hold, costs included.
-
-    A signal seen at one close is held over the next day, so there is no look-ahead.
-    slip is a Series of the share lost to slippage on a fill at each day's close.
-    financing is the yearly rate on the part above 1x. Pass completed candles only.
-    """
-    position = signal(close, fast, slow).shift(1).fillna(0)[slow:]
-    returns = close.pct_change()[slow:]
-    trades = position.diff().abs()
-    trades.iloc[0] = position.iloc[0]
-    slip = close * 0.0 if slip is None else slip
-    cost = fee_rate + slip.shift(1).fillna(0)[slow:]  # filled at the close before the day held
-    daily = position * (leverage * returns - max(leverage - 1, 0) * financing / TRADING_DAYS)
-    strategy = ((1 + daily).clip(lower=0) * (1 - trades * leverage * cost)).cumprod()
-    hold = (1 + returns).cumprod() * (1 - cost.iloc[0])
-    return pd.DataFrame({"strategy": strategy, "buy and hold": hold}), int(trades.sum())
+    """Crossover against buy and hold from row slow on. Pass completed candles only."""
+    return engine.run(close, signal(close, fast, slow), slow, fee_rate, slip, leverage, financing)
 
 
 @st.cache_data(show_spinner="Testing settings...")

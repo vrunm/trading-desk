@@ -2,8 +2,11 @@
 import math
 
 import numpy as np
+import pandas as pd
 
 from execution.friction import TRADING_DAYS
+
+DECAY = 0.94  # weight of each day against the next one (the RiskMetrics daily figure)
 
 
 def daily_returns(curve):
@@ -23,10 +26,14 @@ def measures(curve, benchmark, rate):
     spread = float(returns.std(ddof=1)) if days > 1 else math.nan
     market_spread = float(market.std(ddof=1)) if days > 1 else math.nan
     volatility = spread * math.sqrt(TRADING_DAYS)
+    # recent days weigh more; the mean return is taken as zero
+    recent = (math.sqrt(pd.Series(returns ** 2).ewm(alpha=1 - DECAY).mean().iloc[-1] * TRADING_DAYS)
+              if days > 1 else math.nan)
     worst = np.sort(returns)[:math.ceil(days * 0.05)]  # the worst 5% of days, at least one
     return {
         "annual return": float(values[-1] ** (TRADING_DAYS / days) - 1),
         "volatility": volatility,
+        "EWMA volatility": recent,
         "Sharpe": ((float(returns.mean()) * TRADING_DAYS - rate) / volatility
                    if volatility > 1e-9 else math.nan),
         "max drawdown": float((values / np.maximum.accumulate(values) - 1).min()),
