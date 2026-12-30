@@ -13,11 +13,11 @@ account applies the index's percentage move to USD and ignores exchange rates.
 | Tab | What it shows |
 | --- | --- |
 | Chart | Daily candlesticks with two moving averages ([Lightweight Charts](https://github.com/tradingview/lightweight-charts)), RSI, MACD and volume by price level |
-| Backtest | Moving average crossover, Bollinger mean reversion, time-series momentum or Supertrend against buy and hold, the return lost to costs, and a risk table (volatility, EWMA volatility, Sharpe, drawdown, VaR, expected shortfall, beta) |
+| Backtest | Moving average crossover, Bollinger mean reversion, time-series momentum or Supertrend against buy and hold, the return lost to costs, and a risk table (volatility, EWMA volatility, Sharpe, drawdown, VaR, expected shortfall, beta). See [Trading strategies](#trading-strategies) |
 | Settings surface | A 3D [Plotly](https://github.com/plotly/plotly.py) view of the backtest return for many pairs of averages |
 | Paper trade | A $10,000 account for each index, behind the risk gate |
 | Stress test | 1,000 one-year price paths (Merton jump-diffusion or geometric Brownian motion), with the strategy and risk limits run on each |
-| OU pairs | Walk-forward pairs trading on two indices, with a cointegration test, half-life filter and rolling correlation |
+| OU pairs | Walk-forward pairs trading on two indices, with a cointegration test, half-life filter and rolling correlation. See [OU pairs](#ou-pairs-trading) |
 | Options desk | European calls and puts priced by Black-Scholes-Merton with an assumed skew, Greeks and cash settlement. Buy and sell to close only |
 
 The sidebar sets:
@@ -34,6 +34,108 @@ The sidebar sets:
 | Americas | S&P 500, Dow Jones, Nasdaq Composite, NYSE Composite, Russell 2000, TSX Composite, Bovespa |
 | Europe | FTSE 100, DAX, CAC 40, Euro Stoxx 50, SMI |
 | Asia-Pacific | BSE Sensex, Nifty 50, STI (Singapore), Nikkei 225, Hang Seng, Shanghai Composite, KOSPI, ASX 200, TAIEX |
+
+## Trading strategies
+
+The desk tests five strategies. A trend strategy expects a move to continue, and a mean reversion strategy expects
+the price to come back towards its average.
+
+| Strategy | Type | Buys when | Exits when | Default settings |
+| --- | --- | --- | --- | --- |
+| [Moving average crossover](#moving-average-crossover) | Trend | The fast average is above the slow one | The fast average is at or below the slow one | 20 and 100 days |
+| [Bollinger mean reversion](#bollinger-mean-reversion) | Mean reversion | The close is below the lower band | The close is at or above the middle band | 20 days, width 2 |
+| [Time-series momentum](#time-series-momentum) | Trend | The close is above the close 252 days ago | The close is at or below it | 252 days |
+| [Supertrend](#supertrend) | Trend | The close is above the upper band | The close is below the lower band | 10 days, multiplier 3 |
+| [OU pairs trading](#ou-pairs-trading) | Mean reversion between two indices | The gap between two indices is unusually wide | The gap returns to its average, or a stop applies | Fixed in code |
+
+No strategy places orders by itself. You place every order on the Paper trade tab and the Options desk yourself. RSI
+and MACD on the Chart tab are indicators only, and no strategy uses them.
+
+### Rules shared by the first four
+
+The first four strategies trade one index and are on the Backtest tab.
+
+- They either hold the index or hold cash. They never sell short.
+- Each decision uses completed daily closes. The backtest fills at that close, with costs, and the position earns
+  from the next day. A decision therefore never uses a later price.
+- Cash earns nothing.
+- Backtest leverage (1x to 5x) applies while the strategy holds the index, and it is rebalanced daily. You pay
+  interest on the borrowed part under institutional friction. Buy and hold is always 1x.
+- The backtest starts once the slow moving average has enough history. Momentum starts later if its lookback is
+  longer than that.
+
+### Moving average crossover
+
+The strategy compares the average close over a short period with the average close over a long period. It holds
+the index on every day that the fast average is above the slow one, and holds cash otherwise.
+
+You set the fast average (5 to 50 days) and the slow average (60 to 200 days) in the sidebar. The header signal,
+settings surface and stress test all use this strategy. It reacts late to turns, and it can trade often at a loss
+when the price moves sideways.
+
+### Bollinger mean reversion
+
+The middle band is the average close over the window. The lower band is a chosen number of standard deviations
+below it. The strategy buys when a close falls below the lower band, and it keeps holding until a close is at or
+above the middle band. It does not use the upper band.
+
+The window can be 10 to 50 days and the width 1 to 3 standard deviations. There is no stop, so a long fall can
+keep the strategy in a losing position.
+
+### Time-series momentum
+
+The strategy holds the index while today's close is higher than the close a set number of days earlier, and holds
+cash otherwise. It checks the condition every day.
+
+The lookback can be 21 to 252 trading days, in steps of 21. A long lookback is slow to react to a sharp turn, and a
+short one usually trades more often.
+
+### Supertrend
+
+Supertrend draws two bands around the middle of each day's range, `(high + low) / 2`. The distance to each band is
+a multiplier times the average true range (ATR), which measures how far the price typically moves in a day,
+including gaps from the previous close.
+
+- The upper band can only move down, and the lower band can only move up. A band resets after a close passes
+  through it.
+- A close above the upper band starts an upward trend, and the strategy buys.
+- A close below the lower band starts a downward trend, and the strategy moves to cash.
+- Between the bands, the previous position is kept. The strategy starts in cash.
+
+For example, with made-up figures, a middle price of 5,000, an ATR of 50 and a multiplier of 3 give bands at 4,850
+and 5,150. The ATR window can be 7 to 30 days and the multiplier 1 to 5. A larger multiplier gives wider bands and
+usually fewer trades.
+
+### OU pairs trading
+
+Pairs trading bets that the gap between two indices will close after it widens. Index A is the one chosen in the
+sidebar, and you choose index B on the OU pairs tab. OU stands for Ornstein-Uhlenbeck, a model of a value that is
+pulled back towards its average.
+
+The gap, called the spread, is `log(A) - beta x log(B)`, where beta is the hedge ratio fitted from past prices.
+The z-score says how many standard deviations the spread is from its average. The model is fitted on the previous
+252 days on which both indices traded, and refitted every 21.
+
+A new trade opens only if all of these are true:
+
+- The cointegration test (a test that the two indices keep a stable long-run relationship) gives p below 0.05.
+- The half-life, which is the time the spread takes to close half of a gap, is 30 days or less.
+- The z-score is at least 2 and at most 3.5, in either direction.
+
+If the z-score is positive, the strategy sells A short and buys B. If it is negative, it buys A and sells B short.
+The two legs add up to 100% of equity and are sized by beta. For example, a beta of 0.8 puts about 56% in A and
+44% in B. A negative beta, which is unusual, puts both legs on the same side.
+
+An open trade keeps the beta, average and standard deviation it started with. It closes when any of these happens:
+
+- The z-score returns to zero or crosses it.
+- The z-score moves beyond 3.5 in either direction. This is the stop, and no new trade opens until the z-score
+  is back between -2 and 2.
+- A refit gives a cointegration p above 0.05.
+
+Fills happen at the same close when both exchanges close at the same time. Otherwise they happen at the next day's
+open, or at the next close where Yahoo's open only repeats the previous close. The fee, slippage and short borrow
+rate apply. The leverage slider does not, and these settings cannot be changed on screen.
 
 ## Run it
 
@@ -145,7 +247,8 @@ the option skew. Check them before relying on a number.
 - The candlestick chart loads its library from unpkg.com, so it needs that site to be reachable.
 - The volume profile is an estimate from daily candles, not from individual trades.
 - The header signal, settings surface and stress test use the moving average crossover only.
-- Time-series momentum and Supertrend are long or cash only, with default settings that were not tuned.
+- The single-index strategies are long or cash only.
+- The default settings of time-series momentum and Supertrend were not tuned.
 - Bollinger mean reversion has no stop, so it stays in through a long fall until the price reaches the middle band.
 - Choosing the best point on the settings surface is overfitting.
 - Five years of daily candles is too little to prove a strategy works.
