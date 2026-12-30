@@ -8,9 +8,9 @@ import pandas as pd
 from streamlit.testing.v1 import AppTest
 
 from data.checks import price_problems, trade_problems
-from quant.indicators import macd, rsi
+from quant.indicators import atr, macd, rsi
 from quant.measures import measures
-from strategies import bollinger, ou_pairs
+from strategies import bollinger, momentum, ou_pairs, supertrend
 from strategies.ma_crossover import backtest
 
 
@@ -76,6 +76,63 @@ class Bollinger(unittest.TestCase):
         after, _ = bollinger.backtest(changed, 20, 2.0, 60, 0.001)
         pd.testing.assert_frame_equal(before.loc[:199], after.loc[:199])
         self.assertTrue(bollinger.signal(close, 20, 2.0).iloc[60:199].any())
+        self.assertFalse(before.loc[200:].equals(after.loc[200:]))
+
+
+def random_candles(days=300):
+    rng = np.random.default_rng(0)
+    close = pd.Series(100 * np.exp(rng.normal(0, 0.02, days).cumsum()))
+    return pd.DataFrame({"high": close * (1 + rng.uniform(0, 0.02, days)),
+                         "low": close * (1 - rng.uniform(0, 0.02, days)), "close": close})
+
+
+class Momentum(unittest.TestCase):
+    CLOSE = pd.Series([10.0, 11.0, 12.0, 9.0, 8.0, 13.0])
+
+    def test_holds_when_above_the_close_lookback_days_ago(self):
+        self.assertEqual(list(momentum.signal(self.CLOSE, 2)), [0, 0, 1, 0, 0, 1])
+
+    def test_backtest_matches_a_hand_worked_table(self):
+        curves, trades = momentum.backtest(self.CLOSE, 2, 3, 0.01)
+        # Buy at the close of 12, paying 1%, fall to 9, sell there, paying 1%.
+        expected = pd.DataFrame({"strategy": [0.7425, 0.735075, 0.735075],
+                                 "buy and hold": [0.7425, 0.66, 1.0725]}, index=[3, 4, 5])
+        self.assertEqual(table_differences(expected, curves), [])
+        self.assertEqual(trades, 2)
+
+    def test_no_look_ahead(self):
+        close = random_candles()["close"]
+        changed = close.copy()
+        changed.iloc[200:] *= np.linspace(0.5, 1.5, 100)
+        before, _ = momentum.backtest(close, 60, 61, 0.001)
+        after, _ = momentum.backtest(changed, 60, 61, 0.001)
+        pd.testing.assert_frame_equal(before.loc[:199], after.loc[:199])
+        self.assertFalse(before.loc[200:].equals(after.loc[200:]))
+
+
+class Supertrend(unittest.TestCase):
+    CLOSE = pd.Series([10.0, 10.0, 10.0, 14.0, 15.0, 8.0, 7.0])
+    DATA = pd.DataFrame({"high": CLOSE + 1, "low": CLOSE - 1, "close": CLOSE})
+
+    def test_atr_by_hand(self):
+        # True ranges from the second day: 2, 2, 5, 2, 8, 2
+        values = atr(self.DATA["high"], self.DATA["low"], self.CLOSE, 2)
+        self.assertTrue(values.iloc[:2].isna().all())
+        self.assertEqual(list(values.iloc[2:]), [2.0, 3.5, 2.75, 5.375, 3.6875])
+
+    def test_turns_up_and_down(self):
+        # Up: 14 closes above the upper band of 12. Down: 8 closes below the lower band, which
+        # stays at 12.25 although that day's own band is 2.625.
+        self.assertEqual(list(supertrend.signal(self.DATA, 2, 1.0)), [0, 0, 0, 1, 1, 0, 0])
+
+    def test_no_look_ahead(self):
+        data = random_candles()
+        changed = data.copy()
+        changed.iloc[200:] = changed.iloc[200:].mul(np.linspace(0.5, 1.5, 100), axis=0)
+        before, _ = supertrend.backtest(data, 10, 3.0, 60, 0.001)
+        after, _ = supertrend.backtest(changed, 10, 3.0, 60, 0.001)
+        pd.testing.assert_frame_equal(before.loc[:199], after.loc[:199])
+        self.assertTrue(supertrend.signal(data, 10, 3.0).iloc[60:199].any())
         self.assertFalse(before.loc[200:].equals(after.loc[200:]))
 
 
@@ -215,6 +272,17 @@ class Screen(unittest.TestCase):
         self.assertEqual([e.value for e in screen.exception], [])
         self.assertIn("Band window (days)", [s.label for s in screen.slider])
         self.assertIn("Risk", [s.value for s in screen.subheader])
+
+    def test_momentum_and_supertrend_backtests_render(self):
+        prices = fake_prices()
+        with mock.patch("data.loader.fetch_prices", prices), mock.patch.dict("os.environ", clear=True):
+            screen = AppTest.from_file("app.py", default_timeout=120).run()
+            for strategy, control in (("Time-series momentum", "Lookback (days)"),
+                                      ("Supertrend", "ATR multiplier")):
+                next(r for r in screen.radio if r.label == "Backtest strategy").set_value(strategy).run()
+                self.assertEqual([e.value for e in screen.exception], [])
+                self.assertIn(control, [s.label for s in screen.slider])
+                self.assertIn("Risk", [s.value for s in screen.subheader])
 
     def test_bad_prices_are_reported_but_do_not_stop_the_app(self):
         screen = self.render(fake_prices(last_close=10_000.0))

@@ -13,7 +13,7 @@ account applies the index's percentage move to USD and ignores exchange rates.
 | Tab | What it shows |
 | --- | --- |
 | Chart | Daily candlesticks with two moving averages ([Lightweight Charts](https://github.com/tradingview/lightweight-charts)), RSI, MACD and volume by price level |
-| Backtest | Moving average crossover or Bollinger mean reversion against buy and hold, the return lost to costs, and a risk table (volatility, EWMA volatility, Sharpe, drawdown, VaR, expected shortfall, beta) |
+| Backtest | Moving average crossover, Bollinger mean reversion, time-series momentum or Supertrend against buy and hold, the return lost to costs, and a risk table (volatility, EWMA volatility, Sharpe, drawdown, VaR, expected shortfall, beta) |
 | Settings surface | A 3D [Plotly](https://github.com/plotly/plotly.py) view of the backtest return for many pairs of averages |
 | Paper trade | A $10,000 account for each index, behind the risk gate |
 | Stress test | 1,000 one-year price paths (Merton jump-diffusion or geometric Brownian motion), with the strategy and risk limits run on each |
@@ -73,11 +73,13 @@ Leave `DESK_SAVE` unset on a hosted copy, so each visitor gets a separate paper 
 | `strategies/engine.py` | The backtest shared by the single-index strategies |
 | `strategies/ma_crossover.py` | Moving average signal, backtest and settings surface |
 | `strategies/bollinger.py` | Bollinger band signal and backtest |
+| `strategies/momentum.py` | Time-series momentum signal and backtest |
+| `strategies/supertrend.py` | Supertrend signal and backtest |
 | `strategies/ou_pairs.py` | Pairs calibration, signals and returns |
 | `quant/stochastic.py` | Monte Carlo calibration, paths and replay |
 | `quant/options_bs.py` | Option prices and Greeks |
 | `quant/measures.py` | Risk and return figures |
-| `quant/indicators.py` | RSI and MACD |
+| `quant/indicators.py` | RSI, MACD and average true range |
 | `test_app.py`, `test_quant.py`, `test_checks.py` | Tests |
 
 Each index has its own $10,000 paper account. With `DESK_SAVE=1`, trades go to
@@ -90,11 +92,14 @@ setting is raised above the breach.
 
 ## Ideas borrowed from other projects
 
-No code from these projects is copied, and none of them is a dependency.
+No code from these projects is copied, and only statsmodels is a dependency.
 
 | Project | Licence | What this repo takes from it |
 | --- | --- | --- |
 | [GS Quant](https://github.com/goldmansachs/gs-quant) | Apache-2.0 | The kind of risk figures in `quant/measures.py`, and the choice of Bollinger bands, RSI, MACD, exponential volatility and correlation, written from their standard definitions |
+| [Lean](https://github.com/QuantConnect/Lean) | Apache-2.0 | The idea of trading on the sign of the past return (`HistoricalReturnsAlphaModel`). The 252-day default lookback is this desk's choice |
+| [freqtrade-strategies](https://github.com/freqtrade/freqtrade-strategies) | GPL-3.0 | The idea of adding Supertrend, written here from its standard definition as a single indicator |
+| [statsmodels](https://github.com/statsmodels/statsmodels) | BSD-3-Clause | The cointegration test used by OU pairs |
 | [Tablasco](https://github.com/goldmansachs/tablasco) | Apache-2.0 | Comparing a result table with a hand-checked one, cell by cell (`test_checks.py`) |
 | Legend ([Studio](https://github.com/finos/legend-studio), [Pure](https://github.com/finos/legend-pure), [Engine](https://github.com/finos/legend-engine), [SDLC](https://github.com/finos/legend-sdlc)) | Apache-2.0 | Stated rules that records must meet (`data/checks.py`). The platform itself is not used |
 | [Reladomo](https://github.com/goldmansachs/reladomo) | Apache-2.0 | Not used. It keeps both when something was true and when it was recorded; the journal keeps one time |
@@ -140,6 +145,7 @@ the option skew. Check them before relying on a number.
 - The candlestick chart loads its library from unpkg.com, so it needs that site to be reachable.
 - The volume profile is an estimate from daily candles, not from individual trades.
 - The header signal, settings surface and stress test use the moving average crossover only.
+- Time-series momentum and Supertrend are long or cash only, with default settings that were not tuned.
 - Bollinger mean reversion has no stop, so it stays in through a long fall until the price reaches the middle band.
 - Choosing the best point on the settings surface is overfitting.
 - Five years of daily candles is too little to prove a strategy works.

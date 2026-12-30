@@ -21,7 +21,7 @@ from quant import stochastic
 from quant.indicators import macd, rsi
 from quant.measures import measures
 from quant.options_bs import atm_vol, price_greeks, skewed_vol
-from strategies import bollinger, ou_pairs
+from strategies import bollinger, momentum, ou_pairs, supertrend
 from strategies.ma_crossover import SLOW_GRID, backtest, settings_surface, signal
 
 ROOT = Path(__file__).parent
@@ -149,8 +149,8 @@ def stress_test(history, jumps, fast, slow, size, cost, financing, max_daily_los
 
 def backtest_view(data, closed, fast, slow, leverage, friction, meta):
     slip = friction.slip(data["high"], data["low"], data["close"], meta.spread_bps).loc[closed.index]
-    chosen = st.radio("Backtest strategy", ["Moving average crossover", "Bollinger mean reversion"],
-                      horizontal=True)
+    chosen = st.radio("Backtest strategy", ["Moving average crossover", "Bollinger mean reversion",
+                                            "Time-series momentum", "Supertrend"], horizontal=True)
     if chosen.startswith("Bollinger"):
         a, b = st.columns(2)
         window = a.slider("Band window (days)", 10, 50, 20)
@@ -161,6 +161,28 @@ def backtest_view(data, closed, fast, slow, leverage, friction, meta):
 
         st.caption("Buys on a close below the lower band and sells on a close at or above the middle "
                    "band. It starts on the same day as the crossover, so the two can be compared.")
+    elif chosen == "Time-series momentum":
+        lookback = st.slider("Lookback (days)", 21, 252, 252, 21)
+        start = max(slow, lookback + 1)
+        if len(closed) <= start + 1:
+            st.info("Not enough price history for this lookback.")
+            return
+
+        def test(*costs):
+            return momentum.backtest(closed, lookback, start, *costs)
+
+        st.caption("Holds while the close is above the close this many days earlier. A lookback "
+                   "longer than the slow average starts later than the crossover.")
+    elif chosen == "Supertrend":
+        a, b = st.columns(2)
+        window = a.slider("ATR window (days)", 7, 30, 10)
+        multiplier = b.slider("ATR multiplier", 1.0, 5.0, 3.0, 0.5)
+
+        def test(*costs):
+            return supertrend.backtest(data.loc[closed.index], window, multiplier, slow, *costs)
+
+        st.caption("Holds after a close above the upper band, until a close below the lower band. It "
+                   "starts on the same day as the crossover, so the two can be compared.")
     else:
         def test(*costs):
             return backtest(closed, fast, slow, *costs)
