@@ -1,12 +1,17 @@
-# Light trading-platform colours: white background, green up, red down, blue highlights.
+# Dark desk in blue: near-black background, blue highlights, green up, red down.
 [theme]
-base = "light"
-primaryColor = "#2962FF"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F0F3FA"
-textColor = "#131722"
-greenColor = "#089981"
-redColor = "#F23645"
-blueColor = "#2962FF"
-greenTextColor = "#067A66"
-redTextColor = "#C9252F"
+base = "dark"
+primaryColor = "#3D86FF"
+backgroundColor = "#0E1318"
+secondaryBackgroundColor = "#1B242D"
+textColor = "#EAF2FA"
+linkColor = "#63A0FA"
+borderColor = "#334252"
+greenColor = "#2FBF8F"
+redColor = "#FF6B6B"
+blueColor = "#3D86FF"
+greenTextColor = "#2FBF8F"
+redTextColor = "#FF6B6B"
+baseFontSize = 14
+baseRadius = "0.25rem"
+dataframeHeaderBackgroundColor = "#17304F"

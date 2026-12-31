@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 
+import command
+
 from data.checks import price_problems, trade_problems
 from quant.indicators import atr, macd, rsi
 from quant.measures import measures
@@ -247,8 +249,40 @@ def fake_prices(last_close=None):
     return lambda symbol: data
 
 
+def fake_quotes(symbols):
+    return {symbol: (100.0, 1.0) for symbol in symbols}
+
+
+@mock.patch("data.loader.fetch_quotes", fake_quotes)
 class Screen(unittest.TestCase):
     """Renders the whole app, without the network."""
+
+    def test_missing_quotes_do_not_stop_the_app(self):
+        def down(symbols):
+            raise ValueError("no quotes came back")
+
+        for quotes in (lambda symbols: {}, down):
+            with mock.patch("data.loader.fetch_quotes", quotes):
+                self.render(fake_prices())
+
+    def test_a_typed_sell_clears_sell_everything(self):
+        with mock.patch("data.loader.fetch_prices", fake_prices()), mock.patch.dict("os.environ", clear=True):
+            screen = AppTest.from_file("app.py", default_timeout=120).run()
+            screen.checkbox(key="sell_all").check().run()
+            screen.text_input(key="command").input("sell 200").run()
+        self.assertFalse(screen.checkbox(key="sell_all").value)
+        self.assertEqual(screen.number_input(key="value").value, 200.0)
+
+    def test_command_bar_fills_the_ticket_and_the_button_places_the_order(self):
+        with mock.patch("data.loader.fetch_prices", fake_prices()), mock.patch.dict("os.environ", clear=True):
+            screen = AppTest.from_file("app.py", default_timeout=120).run()
+            screen.text_input(key="command").input("nifty buy 700").run()
+            self.assertEqual(screen.selectbox(key="index").value, "Nifty 50 (India)")
+            self.assertEqual(screen.number_input(key="value").value, 700.0)
+            self.assertEqual(screen.session_state["trades"], [])  # a command alone never trades
+            next(b for b in screen.button if b.label == "Place paper order").click().run()
+        self.assertEqual([e.value for e in screen.exception], [])
+        self.assertEqual([t["pair"] for t in screen.session_state["trades"]], ["^NSEI"])
 
     def render(self, prices):
         with mock.patch("data.loader.fetch_prices", prices), mock.patch.dict("os.environ", clear=True):
@@ -287,6 +321,20 @@ class Screen(unittest.TestCase):
     def test_bad_prices_are_reported_but_do_not_stop_the_app(self):
         screen = self.render(fake_prices(last_close=10_000.0))
         self.assertEqual([e.label for e in screen.expander], ["Price data checks: 1 found"])
+
+
+class Command(unittest.TestCase):
+    NAMES = {"Nifty 50 (India)": "^NSEI", "Nasdaq Composite": "^IXIC", "NYSE Composite": "^NYA"}
+
+    def test_reads_index_side_and_value(self):
+        self.assertEqual(command.parse("nsei", self.NAMES), ("Nifty 50 (India)", None, None))
+        self.assertEqual(command.parse("Nifty SELL 1,500", self.NAMES), ("Nifty 50 (India)", "sell", 1500.0))
+        self.assertEqual(command.parse("buy 5", self.NAMES), (None, "buy", 5.0))
+
+    def test_refuses_unclear_input(self):
+        for text in ("composite", "gold", "buy", "buy -5", "buy nan", "buy 5 nifty"):
+            with self.assertRaises(ValueError):
+                command.parse(text, self.NAMES)
 
 
 if __name__ == "__main__":
