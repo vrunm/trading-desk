@@ -62,6 +62,20 @@ def fetch_prices(symbol):
     return data[~data.index.normalize().duplicated(keep="last")]
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_quotes(symbols):
+    """symbol -> (last level, % change on the previous day). A symbol with no data is left out."""
+    closes = yf.download(list(symbols), period="10d", auto_adjust=True, progress=False, timeout=15)["Close"]
+    quotes = {}
+    for symbol in closes:
+        series = closes[symbol].dropna()
+        if len(series) > 1:
+            quotes[symbol] = (float(series.iloc[-1]), float(series.iloc[-1] / series.iloc[-2] - 1) * 100)
+    if not quotes:  # raising keeps the failure out of the cache
+        raise ValueError("no quotes came back")
+    return quotes
+
+
 def completed(data, now=None):
     """Candles without today's (exchange date), which may still be forming."""
     exchange = data.index.tz or timezone.utc

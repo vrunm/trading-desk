@@ -11,11 +11,13 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import command
 from data.checks import price_problems, trade_problems
 from data.loader import (AS_OF, INDICES, INITIAL_MARGIN, MAINTENANCE_MARGIN, METADATA,
-                         completed, completed_closes, day_open, fetch_prices)
+                         completed, completed_closes, day_open, fetch_prices,
+                         fetch_quotes)
 from execution.friction import IDEAL, institutional
-from execution.ledger import (FIELDS, drawdown_breached, place_option, place_order, settlements,
+from execution.ledger import (FIELDS, account, drawdown_breached, place_option, place_order, settlements,
                               summary)
 from quant import stochastic
 from quant.indicators import macd, rsi
@@ -27,7 +29,8 @@ from strategies.ma_crossover import SLOW_GRID, backtest, settings_surface, signa
 ROOT = Path(__file__).parent
 JOURNAL = ROOT / "paper_trades.csv"
 STOP_FILE = ROOT / "STOP"  # while this file exists, every order is refused
-UP, DOWN, BLUE, ORANGE = "#089981", "#F23645", "#2962FF", "#FF9800"
+UP, DOWN, BLUE, ORANGE = "#2FBF8F", "#FF6B6B", "#3D86FF", "#FF9800"
+PANEL, GRID, INK = "#0E1318", "#1B242D", "#EAF2FA"  # as in .streamlit/config.toml
 LWC_URL = "https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"
 LWC_HASH = "sha384-oqMcaI4Wk8y8LxBb5ZeIshGgv++WObZxJFlX2Q4YR6G15wDLNptTLuNelkiGmQzX"
 
@@ -50,7 +53,7 @@ def chart_html(data, fast, slow):
     candles, (fast_line, slow_line) = candle_series(data, fast, slow)
     values = json.dumps({"candles": candles, "fast": fast_line, "slow": slow_line})
     return f"""<!doctype html>
-<body style="margin:0;font-family:sans-serif">
+<body style="margin:0;font-family:sans-serif;background:{PANEL};color:{INK}">
 <div id="chart" style="height:480px"></div>
 <script src="{LWC_URL}" integrity="{LWC_HASH}" crossorigin="anonymous"></script>
 <script>
@@ -59,7 +62,9 @@ if (!window.LightweightCharts) {{
   box.textContent = "The chart library could not be loaded.";
 }} else {{
   const data = {values}, L = LightweightCharts;
-  const chart = L.createChart(box, {{autoSize: true}});
+  const chart = L.createChart(box, {{autoSize: true,
+    layout: {{background: {{color: "{PANEL}"}}, textColor: "{INK}"}},
+    grid: {{vertLines: {{color: "{GRID}"}}, horzLines: {{color: "{GRID}"}}}}}});
   chart.addSeries(L.CandlestickSeries, {{upColor: "{UP}", downColor: "{DOWN}", borderVisible: false,
     wickUpColor: "{UP}", wickDownColor: "{DOWN}"}}).setData(data.candles);
   for (const [key, color] of [["fast", "{BLUE}"], ["slow", "{ORANGE}"]]) {{
@@ -265,7 +270,7 @@ def stress_view(data, closed, fast, slow, friction, meta, max_position, max_dail
     for low, high, shade, label in ((0, 4, 0.12, "5-95%"), (1, 3, 0.25, "25-75%")):
         figure.add_scatter(x=days, y=bands[low], line_width=0, showlegend=False, hoverinfo="skip")
         figure.add_scatter(x=days, y=bands[high], line_width=0, fill="tonexty", name=label,
-                           fillcolor=f"rgba(41,98,255,{shade})")
+                           fillcolor=f"rgba(61,134,255,{shade})")
     for i in range(samples.shape[1]):
         figure.add_scatter(x=days, y=samples[:, i], line=dict(width=1), opacity=0.6,
                            showlegend=False)
@@ -414,10 +419,68 @@ def options_view(state, price, atm, meta, max_position, fee_rate, spread, submit
                "the close on its expiry date, once a later day's prices are in.")
 
 
+def watchlist_view(current):
+    st.markdown("**Watchlist**")
+    try:
+        quotes = fetch_quotes(tuple(INDICES.values()))
+    except Exception as error:  # the desk still works without the list
+        st.caption(f"Quotes unavailable: {error}")
+        return
+    rows = [{"Index": ("▸ " if name == current else "") + name.split(" (")[0],
+             "Last": quotes.get(symbol, (None, None))[0], "Chg %": quotes.get(symbol, (None, None))[1]}
+            for name, symbol in INDICES.items()]
+    table = pd.DataFrame(rows).style.format({"Last": "{:,.0f}", "Chg %": "{:+.2f}"}, na_rep="n/a").map(
+        lambda v: f"color: {UP if v > 0 else DOWN}" if pd.notna(v) and round(v, 2) else "", subset=["Chg %"])
+    st.dataframe(table, hide_index=True, height=690)
+
+
+def positions_view(accounts, current, state, max_position, max_daily_loss, stop, locked):
+    st.markdown("**Positions**")
+    names = {symbol: name.split(" (")[0] for name, symbol in INDICES.items()}
+    held = [{"Index": names[pair], "Units": round(units, 6)}
+            for pair, units in ((pair, account([t for t in accounts if t["pair"] == pair])[1])
+                                for pair in sorted({t["pair"] for t in accounts})) if abs(units) > 1e-9]
+    if held:
+        st.dataframe(pd.DataFrame(held), hide_index=True)
+    else:
+        st.caption("No index units held.")
+    st.markdown(f"**Risk limits, {current.split(' (')[0]}**")
+    used = state["exposure"] / state["equity"] if state["equity"] > 0 else 0.0
+    st.progress(min(used / max_position, 1.0), f"Exposure {used:.1%} of {max_position:.0%}")
+    st.caption(f"Daily loss limit {max_daily_loss:.0%}. Kill switch {'ON' if stop else 'off'}. "
+               f"Drawdown lock {'ON' if locked else 'off'}.")
+
+
+def run_command():
+    """Act on the command bar, before the widgets it changes are drawn."""
+    text = st.session_state.command
+    if not text.strip():
+        return
+    try:
+        name, side, value = command.parse(text, INDICES)
+    except ValueError as error:
+        st.session_state.command_error = str(error)
+        return
+    if name:
+        st.session_state.index = name
+    if side:
+        st.session_state.side, st.session_state.value = side, value
+        st.session_state.sell_all = False  # a typed value must not be replaced by the whole holding
+    st.session_state.command = ""
+
+
 def main():
     st.set_page_config(page_title="Index Paper Desk", layout="wide")
-    st.title("Index Paper Desk")
+    st.markdown("<style>[data-testid='stMainBlockContainer']{padding-top:2.5rem}</style>",
+                unsafe_allow_html=True)
+    st.markdown("### Index Paper Desk :blue-badge[PAPER]")
     st.caption("Paper trading only: no real money, no API keys. Research and education, not financial advice.")
+    st.text_input("Command", key="command", on_change=run_command,
+                  placeholder="nifty  |  buy 500  |  dax sell 200   (fills the ticket, you confirm)")
+    if "command_error" in st.session_state:
+        st.warning(st.session_state.pop("command_error"))
+    if "filled" in st.session_state:
+        st.success(st.session_state.pop("filled"))
 
     # By default trades and the kill switch live in this browser session, so visitors to a
     # hosted copy never see each other. DESK_SAVE=1 keeps them on disk for local use.
@@ -434,7 +497,7 @@ def main():
             STOP_FILE.unlink(missing_ok=True)
 
     with st.sidebar:
-        name = st.selectbox("Index", list(INDICES))
+        name = st.selectbox("Index", list(INDICES), key="index")
         mode = st.radio("Friction", ["Institutional", "Zero-friction ideal"],
                         help="Ideal charges no fee, slippage, financing, borrow or option spread.")
         st.subheader("Strategy")
@@ -474,15 +537,22 @@ def main():
     slip = float(friction.slip(last["high"], last["low"], last["close"], meta.spread_bps))
     financing = friction.financing_rate(meta.rate)
 
-    left, right = st.columns(2)
+    watch, centre, desk = st.columns([1.1, 2.4, 1.3])
+    with watch:
+        watchlist_view(name)
+    left, right = centre.columns(2)
     left.metric(f"{name} level (points)", f"{price:,.2f}")
     right.caption("Moving average signal (last completed day)")
     right.subheader(":green[Hold index]" if long_now else ":red[Hold cash]")
 
-    st.caption(f"Price date: {data.index[-1]:%d %b %Y}. Yahoo Finance, may be delayed. Paper orders fill at "
-               "this level, even when the market is closed.")
-    st.caption("An index cannot be bought directly; real trades use a fund or future. "
-               "This paper account applies the index's percentage moves to USD and ignores exchange rates.")
+    with centre:
+        st.caption(f"Price date: {data.index[-1]:%d %b %Y}. Yahoo Finance, may be delayed. Paper orders fill at "
+                   "this level, even when the market is closed.")
+        st.caption(f"Daily candles. Blue: {fast}-day average. Orange: {slow}-day average. "
+                   "Drag or scroll to see older days.")
+        st.iframe(chart_html(data, fast, slow), height=490)
+        st.caption("An index cannot be bought directly; real trades use a fund or future. "
+                   "This paper account applies the index's percentage moves to USD and ignores exchange rates.")
 
     everything = load_trades() if SAVE else st.session_state.trades
     problem_view("Trade journal checks", trade_problems(everything))
@@ -531,23 +601,38 @@ def main():
             half_spread=friction.option_spread, financing=financing, locked=locked)
         finish(reason, trade, f"Paper {side} of {contracts:.4f} {kind} at {strike:,.0f} recorded.")
 
+    with desk:
+        st.markdown("**Order ticket**")
+        st.session_state.setdefault("side", "buy")
+        st.session_state.setdefault("value", 500.0)
+        with st.form("order"):
+            side = st.radio("Side", ["buy", "sell"], horizontal=True, key="side")
+            value = st.number_input("Order value (USD)", 0.0, step=100.0, key="value")
+            sell_all = st.checkbox("Sell everything I hold (sell only)", key="sell_all")
+            if st.form_submit_button("Place paper order", type="primary"):
+                if side == "sell" and sell_all:
+                    value = state["units"] * price
+                reason, trade = place_order(
+                    everything, symbol, side, value, price, day_open(data), max_position,
+                    max_daily_loss, friction.fee_rate, stop, slip=slip, financing=financing,
+                    atm=atm, locked=locked)
+                finish(reason, trade, f"Paper {side} of ${value:,.2f} {name} recorded.")
+        st.caption(f"Slippage on a fill now: {slip * 10_000:.1f} bps. Borrowed cash costs "
+                   f"{financing:.2%} a year. Margin: {INITIAL_MARGIN:.0%} to open, "
+                   f"{MAINTENANCE_MARGIN:.0%} to keep (assumed).")
+        positions_view(everything, name, state, max_position, max_daily_loss, stop, locked)
+
     chart_tab, backtest_tab, surface_tab, trade_tab, stress_tab, pairs_tab, options_tab = st.tabs(
-        ["Chart", "Backtest", "Settings surface", "Paper trade", "Stress test", "OU pairs",
+        ["Indicators", "Backtest", "Settings surface", "Blotter", "Stress test", "OU pairs",
          "Options desk"])
-    if "filled" in st.session_state:
-        st.success(st.session_state.pop("filled"))
 
     with chart_tab:
-        st.caption(f"Daily candles. Blue: {fast}-day average. Orange: {slow}-day average. "
-                   "Drag or scroll to see older days.")
-        st.iframe(chart_html(data, fast, slow), height=490)
-
         strength, trend = indicator_figures(closed)
         st.subheader("RSI (14 days)")
         st.plotly_chart(strength)
         st.subheader("MACD (12, 26, 9)")
         st.plotly_chart(trend)
-        st.caption("Completed days only, the last 250. These charts scroll separately from the candles.")
+        st.caption("Completed days only, the last 250. These charts scroll separately from the candles above.")
 
         st.subheader("Volume profile")
         span = st.radio("Period", ["3 months", "6 months", "1 year", "5 years"], index=2, horizontal=True)
@@ -574,21 +659,6 @@ def main():
 
     with trade_tab:
         account_view(state)
-        with st.form("order"):
-            side = st.radio("Side", ["buy", "sell"], horizontal=True)
-            value = st.number_input("Order value (USD)", 0.0, value=500.0, step=100.0)
-            sell_all = st.checkbox("Sell everything I hold (sell only)")
-            if st.form_submit_button("Place paper order"):
-                if side == "sell" and sell_all:
-                    value = state["units"] * price
-                reason, trade = place_order(
-                    everything, symbol, side, value, price, day_open(data), max_position,
-                    max_daily_loss, friction.fee_rate, stop, slip=slip, financing=financing,
-                    atm=atm, locked=locked)
-                finish(reason, trade, f"Paper {side} of ${value:,.2f} {name} recorded.")
-        st.caption(f"Slippage on a fill now: {slip * 10_000:.1f} bps. Borrowed cash costs "
-                   f"{financing:.2%} a year. Margin: {INITIAL_MARGIN:.0%} to open, "
-                   f"{MAINTENANCE_MARGIN:.0%} to keep (assumed).")
         if not SAVE:
             st.caption("Trades last until you close or reload this page.")
         history = [t for t in everything if t["pair"] == symbol]

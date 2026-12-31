@@ -10,12 +10,16 @@ account applies the index's percentage move to USD and ignores exchange rates.
 
 ## What's in it
 
+One screen holds a command bar, a watchlist of all 21 indices, the candlestick chart, the order ticket, positions
+and risk limits. Typing `nifty` in the command bar switches index, and `buy 500` fills the order ticket. You still
+press the button to place the order. The tabs below hold the rest.
+
 | Tab | What it shows |
 | --- | --- |
-| Chart | Daily candlesticks with two moving averages ([Lightweight Charts](https://github.com/tradingview/lightweight-charts)), RSI, MACD and volume by price level |
+| Indicators | RSI, MACD and volume by price level. The candlestick chart above the tabs uses [Lightweight Charts](https://github.com/tradingview/lightweight-charts) |
 | Backtest | Moving average crossover, Bollinger mean reversion, time-series momentum or Supertrend against buy and hold, the return lost to costs, and a risk table (volatility, EWMA volatility, Sharpe, drawdown, VaR, expected shortfall, beta). See [Trading strategies](#trading-strategies) |
 | Settings surface | A 3D [Plotly](https://github.com/plotly/plotly.py) view of the backtest return for many pairs of averages |
-| Paper trade | A $10,000 account for each index, behind the risk gate |
+| Blotter | The selected index's $10,000 paper account and its trades |
 | Stress test | 1,000 one-year price paths (Merton jump-diffusion or geometric Brownian motion), with the strategy and risk limits run on each |
 | OU pairs | Walk-forward pairs trading on two indices, with a cointegration test, half-life filter and rolling correlation. See [OU pairs](#ou-pairs-trading) |
 | Options desk | European calls and puts priced by Black-Scholes-Merton with an assumed skew, Greeks and cash settlement. Buy and sell to close only |
@@ -48,7 +52,7 @@ the price to come back towards its average.
 | [Supertrend](#supertrend) | Trend | The close is above the upper band | The close is below the lower band | 10 days, multiplier 3 |
 | [OU pairs trading](#ou-pairs-trading) | Mean reversion between two indices | The gap between two indices is unusually wide | The gap returns to its average, or a stop applies | Fixed in code |
 
-No strategy places orders by itself. You place every order on the Paper trade tab and the Options desk yourself. RSI
+No strategy places orders by itself. You place every order with the order ticket and the Options desk yourself. RSI
 and MACD on the Chart tab are indicators only, and no strategy uses them.
 
 ### Rules shared by the first four
@@ -167,6 +171,7 @@ Leave `DESK_SAVE` unset on a hosted copy, so each visitor gets a separate paper 
 | File | What it does |
 | --- | --- |
 | `app.py` | The screen and the trade journal file |
+| `command.py` | The command bar |
 | `data/loader.py` | Index list, per-index assumptions and prices |
 | `data/checks.py` | Price and trade journal checks |
 | `execution/friction.py` | Every trading cost |
