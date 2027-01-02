@@ -224,6 +224,21 @@ class Pairs(unittest.TestCase):
         paid = ou_pairs.returns(prices, run, institutional(0.0, 0.0252), (0, 0), True)
         self.assertAlmostEqual(free["net"].iloc[3] - paid["net"].iloc[3], 0.5 * 0.0001)
 
+    def test_zero_open_fills_at_that_days_close(self):
+        flat = candles([100.0] * 4)
+        a = flat.assign(open=[99.0, 101.0, 0.0, 111.0], close=[100.0, 100.0, 110.0, 110.0])
+        prices = ou_pairs.align(a, flat.assign(open=[99.0, 101.0, 99.0, 101.0]))
+        run = pd.DataFrame({"weight_a": [0.5, -0.5, -0.5, -0.5], "weight_b": [0.0] * 4},
+                           index=prices.index)
+        free = ou_pairs.returns(prices, run, IDEAL, (0, 0), True)
+        # Day 2 has no open: the old +0.5 is held to the close, and the switch to -0.5 fills there.
+        self.assertAlmostEqual(free["net"].iloc[2], 0.5 * 0.1)
+        self.assertAlmostEqual(free["net"].iloc[3], -0.5 * (111 / 110 - 1) - 0.5 * (110 / 111 - 1))
+        paid = ou_pairs.returns(prices, run, institutional(0.0, 0.0252), (0, 0), True)
+        # The short starts at day 2's close, so that day pays no borrow. It pays only slippage on a
+        # switch of 1.0, from the day before's 2% range: 500 x 0.02 = 10 bps.
+        self.assertAlmostEqual(free["net"].iloc[2] - paid["net"].iloc[2], 0.001)
+
     def test_only_same_close_exchanges_fill_at_once(self):
         close = {name: meta.close_utc for name, meta in METADATA.items()}
         self.assertFalse(ou_pairs.delayed(close["DAX (Germany)"], close["CAC 40 (France)"]))

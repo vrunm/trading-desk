@@ -84,7 +84,7 @@ def returns(prices, run, friction, spreads, wait):
     """Daily net return of the decided weights, gross exposure 1 while a trade is on.
 
     With wait, a decision made at one close is filled on the next day, at that day's open (or its
-    close, where the open is stale). Otherwise it is filled at the close it was made on.
+    close, where the open is stale or not positive). Otherwise it is filled at the close it was made on.
     """
     total = pd.Series(0.0, index=prices.index)
     traded = pd.Series(0.0, index=prices.index)
@@ -96,10 +96,12 @@ def returns(prices, run, friction, spreads, wait):
         # Slippage uses the range of the day before the fill (or the fill day's, for a close fill).
         slip = friction.slip(data["high"], data["low"], data["close"], base)
         if wait:
-            fill = data["close"] if stale_open(data) else data["open"]
+            # A stale or non-positive (Yahoo glitch) open cannot be traded: use that day's close.
+            opens = data["open"].where((data["open"] > 0) & (not stale_open(data)))
+            fill = opens.fillna(data["close"])
             gain = old * (fill / before - 1) + new * (data["close"] / fill - 1)
             cost = (new - old).abs() * (friction.fee_rate + slip.shift().fillna(0.0))
-            held = old if stale_open(data) else new
+            held = new.where(opens.notna(), old)  # what is held for most of the day
         else:
             gain = new * (data["close"] / before - 1)
             cost = (decided - new).abs() * (friction.fee_rate + slip)

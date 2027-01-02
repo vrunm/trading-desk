@@ -91,8 +91,11 @@ def day_open(data, now=None):
     """The open used to value holdings at the start of the UTC day, for the daily loss limit.
 
     With no candle dated today (weekend, holiday, before the open) the market has not moved today,
-    so the latest price is the baseline, not an earlier day's open.
+    so the latest price is the baseline, not an earlier day's open. Yahoo sometimes reports an open
+    of zero, which would value holdings at nothing, so the previous close stands in.
     """
     today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
-    column = "open" if data.index[-1].date() == today else "close"
-    return float(data[column].iloc[-1])
+    if data.index[-1].date() != today:
+        return float(data["close"].iloc[-1])
+    opened = float(data["open"].iloc[-1])
+    return opened if opened > 0 else float(data["close"].iloc[-2])

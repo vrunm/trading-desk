@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 import app
-from data.loader import completed_closes
+from data.loader import completed_closes, day_open
 from execution.ledger import account, place_order
 from risk.gate import check_order
 from strategies.ma_crossover import FAST_GRID, SLOW_GRID, backtest, settings_surface
@@ -84,6 +84,11 @@ class Candles(unittest.TestCase):
         data = pd.DataFrame({"open": [1.0, 2.0], "close": [1.0, 2.0]}, index=index)
         now = datetime(2026, 12, 24, 1, tzinfo=timezone.utc)
         self.assertEqual(list(completed_closes(data, now)), [1.0])
+
+    def test_a_zero_open_today_values_holdings_at_the_previous_close(self):
+        index = pd.DatetimeIndex(["2026-12-23", "2026-12-24"], tz="UTC")
+        data = pd.DataFrame({"open": [90.0, 0.0], "close": [100.0, 95.0]}, index=index)
+        self.assertEqual(day_open(data, datetime(2026, 12, 24, 12, tzinfo=timezone.utc)), 100.0)
 
 
 class Charts(unittest.TestCase):

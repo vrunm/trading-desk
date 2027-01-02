@@ -138,7 +138,7 @@ An open trade keeps the beta, average and standard deviation it started with. It
 - A refit gives a cointegration p above 0.05.
 
 Fills happen at the same close when both exchanges close at the same time. Otherwise they happen at the next day's
-open, or at the next close where Yahoo's open only repeats the previous close. The fee, slippage and short borrow
+open, or at the next close where Yahoo's open only repeats the previous close or is zero. The fee, slippage and short borrow
 rate apply. The leverage slider does not, and these settings cannot be changed on screen.
 
 ## Run it
